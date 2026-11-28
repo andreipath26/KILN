@@ -940,3 +940,13 @@ Reference: https://github.com/vxcontrol/pentagi
 - [ ] Evaluate least-privilege access, explicit approval, isolation, data retention and redaction, and auditable failure handling wherever applicable. Use synthetic or authorized test data only.
 - [ ] Compare lightweight native alternatives against upstream design; measure resource cost and reliability before adoption. Do not blindly fork the stack.
 - [ ] Apply the existing 100x Engineer evidence discipline: source-bound test evidence, independent review, negative tests, stale-evidence invalidation and existing release gates. No unsupported readiness claims.
+
+
+## External architecture research — consolidated references (2026-11-28)
+
+- [ ] **P2 — https://github.com/google/skills:** Evaluate relevant Rust safety and inference engineering procedures as development aids only; no mandatory skill runtime or cloud dependency.
+- [ ] **P0 / URGENT — https://github.com/mksglu/context-mode:** Benchmark a separate native context-budgeting companion for local inference: prompt prefill, actual allocated and used KV memory, time to first token, throughput and task quality with controlled baselines. Compare full versus selective context, including retrieval overhead and loss of relevant details. Keep SQLite, Node.js and agent infrastructure outside inference runtime; preserve Tier 0 acceptance and numerical correctness.
+
+All items are research/evaluation targets, not implemented capabilities. Audit current upstream source, licenses and dependencies before adoption; record exact revisions, independently reproduce any claimed benchmarks, compare simpler permissively licensed alternatives, and record explicit adoption/rejection decisions. Google Skills is not a permission system; Firecrawl licensing (including AGPL and component-specific terms) and Context Mode licensing (including Elastic 2.0 restrictions) require review before copying or distribution. Treat external content and skill scripts as untrusted; enforce explicit permissions, isolated execution, privacy and consent, URL validation/SSRF protections where applicable, and source-linked verification. Prefer local-first minimal native components, no mandatory external APIs or unnecessary services. Preserve all existing acceptance criteria and scope. Apply 100x Engineer evidence discipline, including failure and stale-evidence tests, to each adopted component.
+
+Previously recorded 100x Engineer and PentAGI entries remain authoritative where present; no duplication or scope expansion is intended.
