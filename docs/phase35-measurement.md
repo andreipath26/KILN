@@ -4,7 +4,7 @@
 
 ## Goal and current status
 
-Phase 3.5 is the controlled dense-path baseline and optimization phase. The historical Qwen2.5-1.5B Q4_K measurement and Ollama comparison in the roadmap/README are not current controlled results. The recorded 27 tok/s goal, pinned Dell comparison, repeatability, output parity, thermal stability and profile remain acceptance requirements.
+Phase 3.5 is the controlled dense-path baseline and optimization phase. The available host is the 2-vCPU cloud Linux VM documented in [BENCHMARKS.md](../BENCHMARKS.md); pin its allocation, guest OS/kernel, cgroup limits, CPU features and virtualized storage for every run. The Dell 27 tok/s result is historical and deferred, not a blocker for this VM profile. The VM gate is exact greedy output parity plus at least 96% of the matched raw `llama.cpp` median decode throughput across at least five warmed paired trials; also report prefill, spread and sustained behavior. VM results do not predict or certify a bare-metal laptop.
 
 The unified capture workflow is `scripts/run_phase35_suite.sh`; isolated Linux profiling is `scripts/profile_phase35_hotpath.sh`. Check each script's help/current source before running. Each capture must use a new output directory; the runner refuses to reuse an existing path so stale files cannot be mixed into a retry. The suite records model and runtime provenance, dense thread/batch/microbatch settings, Rust/native greedy A/B, bounded n-gram speculative widths, and KV reuse A/B. The Ollama capture helper records a paired comparison, but identical model weights and equivalent conditions still require manual verification.
 
@@ -17,7 +17,7 @@ Keep distinct:
 - prompt-processing rate, decode-forward rate, sampled output rate, and response rate including prompt work;
 - isolated profiling runs and throughput captures;
 - measured KILN output and expected/target rates;
-- CI smoke-model functionality and Dell target-hardware performance;
+- CI smoke-model functionality and active VM-profile performance;
 - cache hits/predictor acceptance and end-to-end speed.
 
 A capture with missing settings, parity failures, incomplete matrix, unavailable profiling, or unverified model identity is incomplete evidence, not a pass.
