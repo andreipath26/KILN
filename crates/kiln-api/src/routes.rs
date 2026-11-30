@@ -4,7 +4,6 @@ use std::{convert::Infallible, path::PathBuf, time::Instant};
 
 use axum::{body::{Body, Bytes}, extract::{Query, State}, http::{header, StatusCode}, response::{IntoResponse, Response}, Json};
 use tokio_stream::wrappers::ReceiverStream;
-use kiln_core::chat::{Sampler, SamplingStrategy};
 use kiln_runtime::{RuntimeOp, RuntimeResult};
 use serde_json::{json, Value};
 
@@ -128,24 +127,20 @@ fn infer_with_chunks(
         return Err((StatusCode::BAD_REQUEST, "prompt tokenized to no tokens".into()));
     }
 
-    let mut logits = match dispatcher.dispatch(RuntimeOp::Forward { tokens: prompt_tokens })
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("prompt evaluation failed: {}", e)))? {
-        RuntimeResult::Logits(logits) => logits,
-        _ => return Err((StatusCode::INTERNAL_SERVER_ERROR, "runtime returned an unexpected prompt result".into())),
-    };
-
     let eos = match dispatcher.dispatch(RuntimeOp::EosToken)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("EOS lookup failed: {}", e)))? {
         RuntimeResult::Int(token) => token,
         _ => return Err((StatusCode::INTERNAL_SERVER_ERROR, "runtime returned an unexpected EOS-token result".into())),
     };
-    let mut sampler = Sampler::new(SamplingStrategy::Greedy, 42);
+    let mut token = match dispatcher.dispatch(RuntimeOp::ForwardGreedy { tokens: prompt_tokens })
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("prompt evaluation failed: {}", e)))? {
+        RuntimeResult::Int(token) => token,
+        _ => return Err((StatusCode::INTERNAL_SERVER_ERROR, "runtime returned an unexpected prompt result".into())),
+    };
     let mut output = Vec::new();
     let mut emitted_bytes = 0usize;
 
     for step in 0..max_tokens {
-        let token = sampler.sample(&logits)
-            .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, "sampler returned no token".into()))? as i32;
         if token == eos {
             break;
         }
@@ -177,9 +172,9 @@ fn infer_with_chunks(
 
         // No need to evaluate another token after the final requested output token.
         if step + 1 < max_tokens {
-            logits = match dispatcher.dispatch(RuntimeOp::Forward { tokens: vec![token] })
+            token = match dispatcher.dispatch(RuntimeOp::ForwardGreedy { tokens: vec![token] })
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("decode step failed: {}", e)))? {
-                RuntimeResult::Logits(logits) => logits,
+                RuntimeResult::Int(next) => next,
                 _ => return Err((StatusCode::INTERNAL_SERVER_ERROR, "runtime returned an unexpected decode result".into())),
             };
         }
