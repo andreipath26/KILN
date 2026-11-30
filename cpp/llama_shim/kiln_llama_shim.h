@@ -29,6 +29,17 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
 
 void kiln_llama_free(kiln_llama_t h);
 
+/* Expert prefetch callback for native MoE integration. */
+typedef void (*kiln_llama_expert_prefetch_cb)(void* user_data, int32_t layer, int32_t expert_id);
+
+void kiln_llama_set_prefetch_callback(kiln_llama_t h, kiln_llama_expert_prefetch_cb cb, void* user_data);
+
+int32_t kiln_llama_prefetch_experts(kiln_llama_t h, int32_t layer, const int32_t* expert_ids, int32_t count);
+
+void kiln_llama_set_cache_stats(kiln_llama_t h, uint64_t hits, uint64_t misses, uint64_t bytes_streamed);
+
+void kiln_llama_get_cache_stats(kiln_llama_t h, uint64_t* hits, uint64_t* misses, uint64_t* bytes_streamed);
+
 int32_t kiln_llama_n_vocab(kiln_llama_t h);
 
 /* LLaDA helpers for the opt-in Phase 6 diffusion path. */

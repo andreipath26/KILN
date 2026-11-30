@@ -556,4 +556,116 @@ mod tests {
         std::fs::remove_file(source).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
+
+    #[test]
+    fn native_moe_c_prefetch_bridge_invokes_callback_and_coordinator() {
+        let root = std::env::temp_dir().join(format!(
+            "kiln-c-prefetch-bridge-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("moe_bridge.bin");
+        let layers = 2u32;
+        let experts_per_layer = 4u32;
+        let slice_bytes = 4096u64;
+        let mut blob = vec![0u8; (layers * experts_per_layer) as usize * slice_bytes as usize];
+        let mut ranges = Vec::new();
+        for layer in 0..layers {
+            for expert_id in 0..experts_per_layer {
+                let idx = (layer * experts_per_layer + expert_id) as usize;
+                let offset = idx as u64 * slice_bytes;
+                let fill = ((layer * 13 + expert_id * 23 + 3) & 0xff) as u8;
+                blob[offset as usize..(offset + slice_bytes) as usize].fill(fill);
+                ranges.push(ExpertRange {
+                    layer,
+                    expert_id,
+                    byte_offset: offset,
+                    byte_length: slice_bytes,
+                });
+            }
+        }
+        std::fs::write(&source, &blob).unwrap();
+        let table = ExpertTable {
+            blob_version: 1,
+            blob_size: blob.len() as u64,
+            ranges,
+        };
+        let capacity = 4 * slice_bytes;
+        #[cfg(target_os = "linux")]
+        let coordinator = AsyncGuardedExpertCoordinator::new_linux_uring(
+            &source,
+            table.clone(),
+            capacity,
+            ExpertCachePolicy::Slru,
+            4,
+            4 * slice_bytes,
+            4 * slice_bytes,
+            4,
+            false,
+        ).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let coordinator = {
+            let reader = Arc::new(CachedExpertBlobReader::open(&source, table.clone(), capacity, ExpertCachePolicy::Slru).unwrap());
+            AsyncGuardedExpertCoordinator::new(reader, 4, 4 * slice_bytes, 4 * slice_bytes, 4)
+        };
+
+        let backend = LlamaCppBackend::with_coordinator(coordinator);
+        let mut dispatch = RuntimeDispatcher::new();
+        dispatch.register(Box::new(backend));
+
+        // Begin token epoch
+        dispatch.dispatch(RuntimeOp::MoEBeginToken { epoch: 1 }).unwrap();
+
+        // Submit MoEPrefetch
+        let key = |l, id| ExpertKey { layer: l, expert_id: id };
+        match dispatch.dispatch(RuntimeOp::MoEPrefetch {
+            epoch: 1,
+            experts: vec![key(0, 1), key(1, 2)],
+        }).unwrap() {
+            RuntimeResult::MoEPrefetchSubmitted { submitted, rejected } => {
+                assert_eq!(submitted, 2);
+                assert_eq!(rejected, 0);
+            }
+            _ => panic!("expected MoEPrefetchSubmitted"),
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut staged = 0usize;
+        while staged < 2 {
+            match dispatch.dispatch(RuntimeOp::MoEPoll).unwrap() {
+                RuntimeResult::MoEStaged { count } => staged += count,
+                _ => panic!("expected MoEStaged"),
+            }
+            assert!(std::time::Instant::now() < deadline, "prefetch stalled");
+            std::thread::yield_now();
+        }
+
+        // Commit actual route
+        match dispatch.dispatch(RuntimeOp::MoECommit {
+            epoch: 1,
+            actual: vec![key(0, 1)],
+        }).unwrap() {
+            RuntimeResult::MoEExpertBytes { experts, predicted_hits, authoritative_reads } => {
+                assert_eq!(predicted_hits, 1);
+                assert_eq!(authoritative_reads, 0);
+                assert_eq!(experts[0].0, key(0, 1));
+                let off = (0 * experts_per_layer + 1) as usize * slice_bytes as usize;
+                assert_eq!(experts[0].1.as_ref(), &blob[off..off + slice_bytes as usize]);
+            }
+            _ => panic!("expected MoEExpertBytes"),
+        }
+
+        // Verify telemetry
+        match dispatch.dispatch(RuntimeOp::MoECacheTelemetry).unwrap() {
+            RuntimeResult::MoECacheTelemetry(t) => {
+                assert!(t.bytes_read_async >= slice_bytes);
+            }
+            _ => panic!("expected MoECacheTelemetry"),
+        }
+
+        drop(dispatch);
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }
