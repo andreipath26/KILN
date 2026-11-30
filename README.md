@@ -173,7 +173,7 @@ The repository has a one-command measurement entry point for model experiments:
 
 ```bash
 cargo run -p kiln-cli -- measure /path/to/model.gguf \
-  --out ./measurements/model-run --tokens 128 --runs 5 --threads 4
+  --out ./measurements/model-run --tokens 128 --runs 5 --threads 2
 ```
 
 The output directory must be new. Reports preserve provenance and stage logs; unsupported model paths, missing reference quality data and incomplete VM-profile tests remain **inconclusive**, not passes.
@@ -181,7 +181,7 @@ The output directory must be new. Reports preserve provenance and stage logs; un
 - [Dense-path measurement protocol](docs/phase35-measurement.md)
 - [MoE streaming implementation and evidence](docs/phase5-streaming.md)
 - [Diffusion factual-suite protocol](docs/phase6-diffusion.md)
-- [Tier 0 qualification example](docs/tier0-qualification.example.json)
+- [VM qualification example](docs/tier0-qualification.example.json)
 
 For qualified performance claims, pin the model, tokenizer, KILN/fork commits, compiler/settings, prompt, run count, hardware, thermal conditions, baseline and accuracy metric.
 
