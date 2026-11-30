@@ -35,6 +35,44 @@ extern "C" {
         scale: c_float,
         output: *mut c_float,
     ) -> c_int;
+
+    // OpenSet-LLM PTQ1_0 (OS-03)
+    #[link_name = "ptq1_scalar_gemm_row"]
+    fn ffi_ptq1_scalar_gemm_row(
+        weights: *const u8,
+        activations: *const c_float,
+        k: usize,
+        output: *mut c_float,
+    ) -> c_int;
+    #[link_name = "ptq1_avx2_gemm_row"]
+    fn ffi_ptq1_avx2_gemm_row(
+        weights: *const u8,
+        activations: *const c_float,
+        k: usize,
+        output: *mut c_float,
+    ) -> c_int;
+
+    // OpenSet-LLM KV cache quantization (OS-06)
+    #[link_name = "kvq_quantize_row_scalar"]
+    fn ffi_kvq_quantize_row_scalar(x: *const c_float, vy: *mut u8, k: i64, bits: c_int);
+    #[link_name = "kvq_vec_dot_scalar"]
+    fn ffi_kvq_vec_dot_scalar(
+        vx: *const u8,
+        y: *const c_float,
+        k: i64,
+        bits: c_int,
+        result: *mut c_float,
+    ) -> c_int;
+    #[link_name = "kvq_quantize_row_avx2"]
+    fn ffi_kvq_quantize_row_avx2(x: *const c_float, vy: *mut u8, k: i64, bits: c_int);
+    #[link_name = "kvq_vec_dot_avx2"]
+    fn ffi_kvq_vec_dot_avx2(
+        vx: *const u8,
+        y: *const c_float,
+        k: i64,
+        bits: c_int,
+        result: *mut c_float,
+    ) -> c_int;
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -493,6 +531,239 @@ pub fn q6k_matmul_scalar(
         panic!("kiln_kernels::q6k_matmul_scalar: C kernel returned error code {}", rc);
     }
     output
+}
+
+/// PTQ1_0 ternary fused GEMM, scalar reference (OS-03).
+///
+/// Computes dot product between a PTQ1_0 packed weight row and float activations.
+/// Each block of 128 weights occupies 28 bytes (24 bytes qs + 2 bytes qh + 2 bytes fp16 d).
+/// `k` must be a multiple of 128.
+pub fn ptq1_scalar_gemm(weights: &[u8], activations: &[f32], k: usize) -> f32 {
+    if k == 0 {
+        return 0.0;
+    }
+    if k % 128 != 0 {
+        panic!("kiln_kernels::ptq1_scalar_gemm: k must be a multiple of 128, got {}", k);
+    }
+    let required_bytes = (k / 128) * 28;
+    if weights.len() < required_bytes {
+        panic!(
+            "kiln_kernels::ptq1_scalar_gemm: need {} bytes for {} weights, got {}",
+            required_bytes, k, weights.len()
+        );
+    }
+    if activations.len() < k {
+        panic!(
+            "kiln_kernels::ptq1_scalar_gemm: need {} activations, got {}",
+            k, activations.len()
+        );
+    }
+    let mut output = 0.0f32;
+    let rc = unsafe {
+        ffi_ptq1_scalar_gemm_row(
+            weights.as_ptr(),
+            activations.as_ptr(),
+            k,
+            &mut output as *mut f32,
+        )
+    };
+    if rc != 0 {
+        panic!("kiln_kernels::ptq1_scalar_gemm: C kernel returned error code {}", rc);
+    }
+    output
+}
+
+/// PTQ1_0 ternary fused GEMM using genuine AVX2+FMA+F16C (OS-03).
+///
+/// Uses _mm256_maddubs_epi16 and _mm256_madd_epi16 without requiring AVX-512 or VNNI,
+/// matching Dell Latitude 7490 (i7-8650U). Dispatches to AVX2 when available, or
+/// falls back to the scalar reference kernel.
+pub fn ptq1_avx2_gemm(weights: &[u8], activations: &[f32], k: usize) -> f32 {
+    if k == 0 {
+        return 0.0;
+    }
+    if k % 128 != 0 {
+        panic!("kiln_kernels::ptq1_avx2_gemm: k must be a multiple of 128, got {}", k);
+    }
+    let required_bytes = (k / 128) * 28;
+    if weights.len() < required_bytes {
+        panic!(
+            "kiln_kernels::ptq1_avx2_gemm: need {} bytes for {} weights, got {}",
+            required_bytes, k, weights.len()
+        );
+    }
+    if activations.len() < k {
+        panic!(
+            "kiln_kernels::ptq1_avx2_gemm: need {} activations, got {}",
+            k, activations.len()
+        );
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        if is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+        {
+            let mut output = 0.0f32;
+            let rc = unsafe {
+                ffi_ptq1_avx2_gemm_row(
+                    weights.as_ptr(),
+                    activations.as_ptr(),
+                    k,
+                    &mut output as *mut f32,
+                )
+            };
+            if rc != 0 {
+                panic!("kiln_kernels::ptq1_avx2_gemm: C kernel returned error code {}", rc);
+            }
+            return output;
+        }
+    }
+    ptq1_scalar_gemm(weights, activations, k)
+}
+
+/// Block size in bytes for a KVQ row of 256 values: 4-byte f32 gain + 32 * bits bytes of codes.
+pub fn kvq_block_size(bits: usize) -> usize {
+    match bits {
+        4 => 132,
+        5 => 164,
+        6 => 196,
+        _ => panic!("kiln_kernels::kvq_block_size: unsupported bits {}, expected 4, 5, or 6", bits),
+    }
+}
+
+/// Quantize a row of floats into Lloyd-Max unit Gaussian KV cache format (KV4, KV5, or KV6) (OS-06).
+/// `x.len()` must be a non-zero multiple of 256. Dispatches to AVX2 if available.
+pub fn kvq_quantize(x: &[f32], bits: usize) -> Vec<u8> {
+    if bits < 4 || bits > 6 {
+        panic!("kiln_kernels::kvq_quantize: unsupported bits {}, expected 4, 5, or 6", bits);
+    }
+    if x.is_empty() || x.len() % 256 != 0 {
+        panic!("kiln_kernels::kvq_quantize: x.len() must be a non-zero multiple of 256, got {}", x.len());
+    }
+    let num_blocks = x.len() / 256;
+    let byte_len = num_blocks * kvq_block_size(bits);
+    let mut out = vec![0u8; byte_len];
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            unsafe {
+                ffi_kvq_quantize_row_avx2(x.as_ptr(), out.as_mut_ptr(), x.len() as i64, bits as c_int);
+            }
+            return out;
+        }
+    }
+    unsafe {
+        ffi_kvq_quantize_row_scalar(x.as_ptr(), out.as_mut_ptr(), x.len() as i64, bits as c_int);
+    }
+    out
+}
+
+/// Scalar reference for KVQ quantization (OS-06).
+pub fn kvq_quantize_scalar(x: &[f32], bits: usize) -> Vec<u8> {
+    if bits < 4 || bits > 6 {
+        panic!("kiln_kernels::kvq_quantize_scalar: unsupported bits {}, expected 4, 5, or 6", bits);
+    }
+    if x.is_empty() || x.len() % 256 != 0 {
+        panic!("kiln_kernels::kvq_quantize_scalar: x.len() must be a non-zero multiple of 256, got {}", x.len());
+    }
+    let num_blocks = x.len() / 256;
+    let byte_len = num_blocks * kvq_block_size(bits);
+    let mut out = vec![0u8; byte_len];
+    unsafe {
+        ffi_kvq_quantize_row_scalar(x.as_ptr(), out.as_mut_ptr(), x.len() as i64, bits as c_int);
+    }
+    out
+}
+
+/// Compute dot product between a quantized KV row and a float query vector `y` (OS-06).
+/// `y.len()` must be a non-zero multiple of 256 and match the number of quantized elements.
+pub fn kvq_vec_dot(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
+    if bits < 4 || bits > 6 {
+        panic!("kiln_kernels::kvq_vec_dot: unsupported bits {}, expected 4, 5, or 6", bits);
+    }
+    if y.is_empty() || y.len() % 256 != 0 {
+        panic!("kiln_kernels::kvq_vec_dot: y.len() must be a non-zero multiple of 256, got {}", y.len());
+    }
+    let num_blocks = y.len() / 256;
+    let required = num_blocks * kvq_block_size(bits);
+    if quantized.len() < required {
+        panic!(
+            "kiln_kernels::kvq_vec_dot: need {} bytes for {} elements, got {}",
+            required, y.len(), quantized.len()
+        );
+    }
+    let mut result = 0.0f32;
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            let rc = unsafe {
+                ffi_kvq_vec_dot_avx2(
+                    quantized.as_ptr(),
+                    y.as_ptr(),
+                    y.len() as i64,
+                    bits as c_int,
+                    &mut result as *mut f32,
+                )
+            };
+            if rc != 0 {
+                panic!("kiln_kernels::kvq_vec_dot: C kernel returned error code {}", rc);
+            }
+            return result;
+        }
+    }
+    let rc = unsafe {
+        ffi_kvq_vec_dot_scalar(
+            quantized.as_ptr(),
+            y.as_ptr(),
+            y.len() as i64,
+            bits as c_int,
+            &mut result as *mut f32,
+        )
+    };
+    if rc != 0 {
+        panic!("kiln_kernels::kvq_vec_dot: C kernel returned error code {}", rc);
+    }
+    result
+}
+
+/// Scalar reference for KVQ dot product (OS-06).
+pub fn kvq_vec_dot_scalar(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
+    if bits < 4 || bits > 6 {
+        panic!("kiln_kernels::kvq_vec_dot_scalar: unsupported bits {}, expected 4, 5, or 6", bits);
+    }
+    if y.is_empty() || y.len() % 256 != 0 {
+        panic!("kiln_kernels::kvq_vec_dot_scalar: y.len() must be a non-zero multiple of 256, got {}", y.len());
+    }
+    let num_blocks = y.len() / 256;
+    let required = num_blocks * kvq_block_size(bits);
+    if quantized.len() < required {
+        panic!(
+            "kiln_kernels::kvq_vec_dot_scalar: need {} bytes for {} elements, got {}",
+            required, y.len(), quantized.len()
+        );
+    }
+    let mut result = 0.0f32;
+    let rc = unsafe {
+        ffi_kvq_vec_dot_scalar(
+            quantized.as_ptr(),
+            y.as_ptr(),
+            y.len() as i64,
+            bits as c_int,
+            &mut result as *mut f32,
+        )
+    };
+    if rc != 0 {
+        panic!("kiln_kernels::kvq_vec_dot_scalar: C kernel returned error code {}", rc);
+    }
+    result
+}
+
+/// Safe helper for compressed KV attention (OS-06): quantizes float row `x`
+/// into `bits` (4, 5, or 6) and computes dot product with query vector `q`.
+pub fn kvq_quantize_and_dot(x: &[f32], q: &[f32], bits: usize) -> f32 {
+    let quantized = kvq_quantize(x, bits);
+    kvq_vec_dot(&quantized, q, bits)
 }
 
 #[cfg(test)]
@@ -1134,5 +1405,145 @@ mod tests {
         {
             println!("non-x86_64 target: scalar path");
         }
+    }
+
+    fn helper_pack5(c: &[u8; 5]) -> u8 {
+        let mut q: u32 = 0;
+        for &val in c {
+            q = q * 3 + val as u32;
+        }
+        ((q * 256 + 242) / 243) as u8
+    }
+
+    fn helper_random_ptq1_block(seed: &mut u64) -> [u8; 28] {
+        let mut block = [0u8; 28];
+        let next_u32 = |s: &mut u64| -> u32 {
+            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (*s >> 32) as u32
+        };
+        for m in 0..24 {
+            let mut c5 = [0u8; 5];
+            for n in 0..5 {
+                c5[n] = (next_u32(seed) % 3) as u8;
+            }
+            block[m] = helper_pack5(&c5);
+        }
+        for h in 0..2 {
+            let mut c5 = [0u8; 5];
+            for n in 0..4 {
+                c5[n] = (next_u32(seed) % 3) as u8;
+            }
+            c5[4] = 0;
+            block[24 + h] = helper_pack5(&c5);
+        }
+        // d = 0.015 in fp16: 0x27B0
+        block[26] = 0xB0;
+        block[27] = 0x27;
+        block
+    }
+
+    #[test]
+    fn ptq1_differential_scalar_vs_avx2() {
+        let mut seed: u64 = 0x123456789ABCDEF0;
+        for &k in &[128usize, 256, 640, 1152] {
+            let nb = k / 128;
+            let mut weights = Vec::with_capacity(nb * 28);
+            for _ in 0..nb {
+                let blk = helper_random_ptq1_block(&mut seed);
+                weights.extend_from_slice(&blk);
+            }
+            let activations: Vec<f32> = (0..k)
+                .map(|i| (((i * 7) % 200) as f32 - 100.0) * 0.02)
+                .collect();
+
+            let s = ptq1_scalar_gemm(&weights, &activations, k);
+            let a = ptq1_avx2_gemm(&weights, &activations, k);
+            let diff = (s - a).abs();
+            let rel = if s.abs() > 1e-6 { diff / s.abs() } else { diff };
+            assert!(
+                rel < 1e-5,
+                "ptq1 scalar ({}) vs avx2 ({}) differ for k={}, rel={}",
+                s, a, k, rel
+            );
+        }
+    }
+
+    #[test]
+    fn ptq1_zero_k() {
+        assert_eq!(ptq1_scalar_gemm(&[], &[], 0), 0.0);
+        assert_eq!(ptq1_avx2_gemm(&[], &[], 0), 0.0);
+    }
+
+    #[test]
+    fn ptq1_unaligned_k_panics() {
+        let r = std::panic::catch_unwind(|| ptq1_scalar_gemm(&[0u8; 28], &[0.0f32; 100], 100));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn ptq1_short_weights_panics() {
+        let r = std::panic::catch_unwind(|| ptq1_scalar_gemm(&[0u8; 20], &[0.0f32; 128], 128));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn kvq_differential_scalar_vs_avx2() {
+        let mut seed: u64 = 0xFEDCBA9876543210;
+        let next_f32 = |s: &mut u64| -> f32 {
+            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*s >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+
+        for &bits in &[4usize, 5, 6] {
+            for &k in &[256usize, 512, 1024] {
+                let x: Vec<f32> = (0..k).map(|_| next_f32(&mut seed)).collect();
+                let q: Vec<f32> = (0..k).map(|_| next_f32(&mut seed)).collect();
+
+                let q_scalar = kvq_quantize_scalar(&x, bits);
+                let q_avx2 = kvq_quantize(&x, bits);
+                assert_eq!(
+                    q_scalar, q_avx2,
+                    "KV{} quantization differs between scalar and avx2 for k={}",
+                    bits, k
+                );
+
+                let dot_scalar = kvq_vec_dot_scalar(&q_scalar, &q, bits);
+                let dot_avx2 = kvq_vec_dot(&q_avx2, &q, bits);
+                let diff = (dot_scalar - dot_avx2).abs();
+                let rel = if dot_scalar.abs() > 1e-6 { diff / dot_scalar.abs() } else { diff };
+                assert!(
+                    rel < 1e-4,
+                    "KV{} vec_dot scalar ({}) vs avx2 ({}) differ for k={}, rel={}",
+                    bits, dot_scalar, dot_avx2, k, rel
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kvq_quantize_and_dot_integration() {
+        let x: Vec<f32> = (0..256).map(|i| (i as f32 - 128.0) * 0.05).collect();
+        let q: Vec<f32> = (0..256).map(|i| ((i * 3) % 50) as f32 * 0.1).collect();
+
+        for &bits in &[4usize, 5, 6] {
+            let res = kvq_quantize_and_dot(&x, &q, bits);
+            assert!(!res.is_nan() && !res.is_infinite());
+        }
+    }
+
+    #[test]
+    fn kvq_invalid_bits_panics() {
+        let x = vec![0.0f32; 256];
+        let r = std::panic::catch_unwind(|| kvq_quantize(&x, 3));
+        assert!(r.is_err());
+        let r2 = std::panic::catch_unwind(|| kvq_quantize(&x, 7));
+        assert!(r2.is_err());
+    }
+
+    #[test]
+    fn kvq_unaligned_len_panics() {
+        let x = vec![0.0f32; 200];
+        let r = std::panic::catch_unwind(|| kvq_quantize(&x, 4));
+        assert!(r.is_err());
     }
 }
