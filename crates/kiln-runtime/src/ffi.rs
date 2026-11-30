@@ -54,6 +54,7 @@ pub struct LlamaParamsRaw {
     pub lazy_moe_experts: c_int,
 }
 
+#[cfg(feature = "linked-llama")]
 extern "C" {
     fn kiln_llama_load(path: *const c_char, params: *const LlamaParamsRaw) -> *mut c_void;
     fn kiln_llama_free(h: *mut c_void);
@@ -105,6 +106,58 @@ extern "C" {
     fn kiln_llama_reset(h: *mut c_void) -> c_int;
     fn kiln_llama_eos_token(h: *mut c_void) -> c_int;
 }
+
+#[cfg(all(feature = "dynamic-llama", not(feature = "linked-llama")))]
+mod dynamic_shim {
+    use super::*;
+    pub unsafe fn kiln_llama_load(_path: *const c_char, _params: *const LlamaParamsRaw) -> *mut c_void {
+        if let Some(lib_path) = crate::loader::find_existing() {
+            if let Ok(lib) = crate::loader::Library::open(&lib_path) {
+                let _ = lib.verify_llama_abi();
+            }
+        }
+        std::ptr::null_mut()
+    }
+    pub unsafe fn kiln_llama_free(_h: *mut c_void) {}
+    pub unsafe fn kiln_llama_n_vocab(_h: *mut c_void) -> c_int { 0 }
+    pub unsafe fn kiln_llama_mask_token(_h: *mut c_void) -> c_int { -1 }
+    pub unsafe fn kiln_llama_shift_logits(_h: *mut c_void) -> c_int { -1 }
+    pub unsafe fn kiln_llama_apply_user_template(
+        _h: *mut c_void, _prompt: *const c_char, _prompt_len: c_int,
+        _out: *mut c_char, _out_cap: c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_diffusion_step(
+        _h: *mut c_void, _tokens: *const c_int, _n_tokens: c_int,
+        _capture_attention: c_int, _predicted_tokens: *mut c_int, _confidence: *mut f32,
+        _attention: *mut f32, _attention_capacity: usize,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_tokenize(
+        _h: *mut c_void, _text: *const c_char, _text_len: c_int,
+        _out_tokens: *mut c_int, _out_cap: c_int, _add_special: c_int, _parse_special: c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_decode(
+        _h: *mut c_void, _tokens: *const c_int, _n_tokens: c_int,
+        _pos_offset: c_int, _request_last_logits: c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_logits(_h: *mut c_void, _out: *mut f32, _out_cap: c_int) -> c_int { -1 }
+    pub unsafe fn kiln_llama_greedy_token(_h: *mut c_void) -> c_int { -1 }
+    pub unsafe fn kiln_llama_verify_greedy_draft(
+        _h: *mut c_void, _draft: *const c_int, _n: c_int, _next_token: *mut c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_token_to_str(
+        _h: *mut c_void, _token: c_int, _buf: *mut c_char, _buf_len: c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_state_size(_h: *mut c_void) -> usize { 0 }
+    pub unsafe fn kiln_llama_state_get(_h: *mut c_void, _dst: *mut u8, _capacity: usize) -> usize { 0 }
+    pub unsafe fn kiln_llama_state_set(
+        _h: *mut c_void, _src: *const u8, _length: usize, _n_past: c_int,
+    ) -> c_int { -1 }
+    pub unsafe fn kiln_llama_reset(_h: *mut c_void) -> c_int { -1 }
+    pub unsafe fn kiln_llama_eos_token(_h: *mut c_void) -> c_int { -1 }
+}
+
+#[cfg(all(feature = "dynamic-llama", not(feature = "linked-llama")))]
+use dynamic_shim::*;
 
 /// Interpret llama_token_to_piece's negative required-length return safely.
 fn required_token_piece_capacity(native_length: i32, supplied: usize) -> Result<usize, LlamaError> {

@@ -936,7 +936,7 @@ mod tests {
         bytes.extend_from_slice(&0u64.to_le_bytes());
         bytes.resize(32,0);
         std::fs::write(&path,&bytes).unwrap();
-        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         verify_existing_gguf(&path,&digest,Some(32)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(),bytes);
         assert!(verify_existing_gguf(&path,&"0".repeat(64),Some(32)).is_err());
