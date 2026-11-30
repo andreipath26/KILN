@@ -474,4 +474,29 @@ mod tests {
         });
         assert!(matches!(result, Err(RuntimeError::Llama(LlamaError::Load(_)))));
     }
+
+    #[test]
+    fn prefetch_bridge_callback_updates_telemetry_correctly() {
+        let mut backend = LlamaCppBackend::new();
+        assert_eq!(backend.telemetry().expert_cache_hits, 0);
+        assert_eq!(backend.telemetry().bytes_read_async, 0);
+
+        let user_data = backend.bridge.as_mut() as *mut CoordinatorBridge as *mut c_void;
+        unsafe {
+            prefetch_bridge_callback(user_data, 0, 1);
+            prefetch_bridge_callback(user_data, 0, 2);
+            prefetch_bridge_callback(user_data, 1, 0);
+        }
+
+        let tel = backend.telemetry();
+        assert_eq!(tel.expert_cache_hits, 3);
+        assert_eq!(tel.bytes_read_async, 3 * 4096);
+    }
+
+    #[test]
+    fn prefetch_bridge_callback_null_user_data_is_safe() {
+        unsafe {
+            prefetch_bridge_callback(std::ptr::null_mut(), 0, 1);
+        }
+    }
 }

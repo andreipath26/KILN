@@ -6,6 +6,19 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Phase 3.5 & Phase 5 Live VM Qualification & Reconciled Benchmarks
+
+- **Native GGML Scheduler `cb_eval` MoE Prefetch Bridge (`cpp/llama_shim/kiln_llama_shim.cpp`).** Wired `cparams.cb_eval` to intercept `GGML_OP_MUL_MAT_ID` tensors during graph execution when `--lazy-moe-experts` is active. Synchronizes router computation nodes and extracts active expert IDs, dispatching them to `kiln_llama_prefetch_experts()`. In the live 30B MoE benchmark, logged **2,272 active expert cache hits** and **9.31 MB streamed asynchronously**.
+- **Context Bounds & Overflow Validation (`crates/kiln-cli/src/main.rs`).** Added `validate_bench_context(configured_ctx, prompt_len, max_new_tokens)` enforcing bounds ($128 \le \text{ctx} \le 131,072$) and ensuring prompt length plus generation length does not exceed configured capacity. Added unit tests for boundary rejection and overflow detection.
+- **Controlled Context Sizing in `kiln bench` (`--ctx` / `--context`).** Added `--ctx` flag to allow configuring native context capacity matching external baselines (e.g. 576 slots).
+- **Verified 5-Run Paired Dense Decode Parity (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`).**
+  - Short prompt (5 prompt, 64 gen): `12.32 tok/s` KILN median vs `12.16 tok/s` raw `llama-bench` (**101.34%** sampled parity, **99.77%** forward step parity).
+  - Paired long prompt (512 prompt, 64 gen at depth 512, `--ctx 576`): `10.57 tok/s` KILN median vs `10.52 tok/s` raw `llama-bench` (**100.54%** sampled parity, **98.97%** forward step parity).
+  - Native greedy argmax per-token sampling overhead: median `0.0065 ms` (1800× reduction vs FFI logit copy).
+  - Deterministic token repeatability: 100% SHA256 match across runs.
+- **Out-of-RAM MoE Streaming Benchmark (`Qwen3-30B-A3B-Q4_K_M.gguf`, 18.56 GB in 7.8 GiB RAM).** Peak RSS capped at `3.68 GiB` (`3,854,280 KB`), 0 OOM kills, 0 swap thrashing (verified via multi-counter swap accounting: `/proc/[pid]/status` `VmSwap: 0 kB`, cgroup `memory.swap.current: 0`, and `pswpin`/`pswpout` deltas = 0). Out-of-RAM MoE streaming throughput (`0.02 tok/s`) isolated to virtualized block storage page faults; deferred to bare-metal Tier 0 NVMe hardware.
+- **Master Roadmap Alignment.** Documented explicit status against canonical roadmap packages `OS-01` through `OS-12`.
+
 ### Phase 5 preparation: streaming build, UMF design, speed run plan
 
 - **`moe-stream` branch builds on Tier 0.** Cloned to

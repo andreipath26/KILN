@@ -1,0 +1,257 @@
+{
+  "bytes_read_async": 0,
+  "environment": {
+    "architecture": "x86_64",
+    "logical_cpus": 2,
+    "os": "linux"
+  },
+  "expert_cache_hits": 0,
+  "expert_cache_mb": 1024,
+  "expert_cache_misses": 0,
+  "lazy_moe_experts": false,
+  "load_ms": 1948.051618,
+  "max_new_tokens": 64,
+  "measured_runs": 5,
+  "model": "./models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  "model_path_canonical": "/home/antigravity/andreipath26/KILN/models/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  "model_size_bytes": 986048768,
+  "process_io": {
+    "limitations": "Kernel process read_bytes counts attributed actual storage reads, including mmap-fault reads but not global device I/O and possibly affected by OS caching and other users. rchar includes cached syscalls; neither equals isolated cold SSD traffic. Measured inference includes warmups and reset overhead.",
+    "measured_inference": {
+      "kernel_storage_read_bytes_delta": 0,
+      "read_syscall_bytes_delta": 9973
+    },
+    "model_load": {
+      "kernel_storage_read_bytes_delta": 0,
+      "read_syscall_bytes_delta": 5958679
+    },
+    "source": "linux_proc_self_io"
+  },
+  "process_memory": {
+    "after_benchmark": {
+      "peak_rss_to_date": 1814592,
+      "rss": 1814592
+    },
+    "after_load": {
+      "peak_rss_to_date": 1739848,
+      "rss": 1739848
+    },
+    "before_load": {
+      "peak_rss_to_date": 7188,
+      "rss": 7188
+    },
+    "note": "Process RSS and lifetime peak from /proc/self/status. Linux only. Peak is monotonic, not reset per run, and excludes independently cached filesystem pages and other machine processes.",
+    "source": "linux_proc_self_status",
+    "unit": "KiB"
+  },
+  "profile": {
+    "n_batch": 2048,
+    "n_ctx": 4096,
+    "n_threads": 2,
+    "n_ubatch": 512,
+    "tier": "Tier0"
+  },
+  "prompt": "The history of artificial intelligence began in antiquity, with myths, stories, and rumors of artificial beings endowed with intelligence or consciousness by master craftsmen. The seeds of modern AI were planted by philosophers who attempted to describe the process of human thinking as the mechanical manipulation of symbols. This work culminated in the invention of the programmable digital computer in the 1940s, a machine based on the abstract essence of mathematical reasoning. This device and the ideas behind it inspired a handful of scientists to begin seriously discussing the possibility of building an electronic brain. The history of artificial intelligence began in antiquity, with myths, stories, and rumors of artificial beings endowed with intelligence or consciousness by master craftsmen. The seeds of modern AI were planted by philosophers who attempted to describe the process of human thinking as the mechanical manipulation of symbols. This work culminated in the invention of the programmable digital computer in the 1940s, a machine based on the abstract essence of mathematical reasoning. This device and the ideas behind it inspired a handful of scientists to begin seriously discussing the possibility of building an electronic brain. The history of artificial intelligence began in antiquity, with myths, stories, and rumors of artificial beings endowed with intelligence or consciousness by master craftsmen. The seeds of modern AI were planted by philosophers who attempted to describe the process of human thinking as the mechanical manipulation of symbols. This work culminated in the invention of the programmable digital computer in the 1940s, a machine based on the abstract essence of mathematical reasoning. This device and the ideas behind it inspired a handful of scientists to begin seriously discussing the possibility of building an electronic brain. The history of artificial intelligence began in antiquity, with myths, stories, and rumors of artificial beings endowed with intelligence or consciousness by master craftsmen. The seeds of modern AI were planted by philosophers who attempted to describe the process of human thinking as the mechanical manipulation of symbols. This work culminated in the invention of the programmable digital computer in the 1940s, a machine based on the abstract essence of mathematical reasoning. This device and the ideas behind it inspired a handful of scientists to begin seriously discussing the possibility of building an electronic brain. The history of artificial intelligence began in antiquity, with myths, stories, and rumors of artificial beings endowed with intelligence or consciousness by master craftsmen. The seeds of modern AI were planted by philosophers who attempted to describe the process of human thinking as the mechanical manipulation of symbols. This work culminated in the invention of the",
+  "requested_batch": 2048,
+  "requested_microbatch": 512,
+  "requested_threads": 2,
+  "runs": [
+    {
+      "decode_forward_ms": 6135.698895999998,
+      "decode_forward_steps": 63,
+      "decode_forward_tokens_per_second": 10.267778955233794,
+      "decode_ms": 6136.2061140000005,
+      "decode_tokens_per_second": 10.429897368339931,
+      "eos_encountered": false,
+      "generated_tokens": 64,
+      "prefill_ms": 13801.521535,
+      "process_peak_rss_kib_to_date": 1814528,
+      "process_read_syscall_bytes_delta": 107,
+      "process_rss_kib_after_run": 1814528,
+      "process_storage_read_bytes_delta": 0,
+      "process_storage_read_mib_per_generated_token": 0.0,
+      "prompt_tokens": 512,
+      "response_tokens_per_second_including_prefill": 3.209994695820313,
+      "sampling_ms": 0.004693999999999999,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.44799200000000006,
+      "token_fingerprint_fnv1a64": "736516ee5f2b3692",
+      "token_ids_sha256_le_i32": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+      "tokenization_ms": 3.118698
+    },
+    {
+      "decode_forward_ms": 5908.0463580000005,
+      "decode_forward_steps": 63,
+      "decode_forward_tokens_per_second": 10.663423436868028,
+      "decode_ms": 5908.489908,
+      "decode_tokens_per_second": 10.831870917363341,
+      "eos_encountered": false,
+      "generated_tokens": 64,
+      "prefill_ms": 13811.077293,
+      "process_peak_rss_kib_to_date": 1814592,
+      "process_read_syscall_bytes_delta": 107,
+      "process_rss_kib_after_run": 1814592,
+      "process_storage_read_bytes_delta": 0,
+      "process_storage_read_mib_per_generated_token": 0.0,
+      "prompt_tokens": 512,
+      "response_tokens_per_second_including_prefill": 3.2455073353108124,
+      "sampling_ms": 0.004440999999999999,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.37674,
+      "token_fingerprint_fnv1a64": "736516ee5f2b3692",
+      "token_ids_sha256_le_i32": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+      "tokenization_ms": 2.842052
+    },
+    {
+      "decode_forward_ms": 5907.900532,
+      "decode_forward_steps": 63,
+      "decode_forward_tokens_per_second": 10.663686644479208,
+      "decode_ms": 5908.339347,
+      "decode_tokens_per_second": 10.832146943708716,
+      "eos_encountered": false,
+      "generated_tokens": 64,
+      "prefill_ms": 14365.467772,
+      "process_peak_rss_kib_to_date": 1814592,
+      "process_read_syscall_bytes_delta": 107,
+      "process_rss_kib_after_run": 1814592,
+      "process_storage_read_bytes_delta": 0,
+      "process_storage_read_mib_per_generated_token": 0.0,
+      "prompt_tokens": 512,
+      "response_tokens_per_second_including_prefill": 3.1567825235952416,
+      "sampling_ms": 0.004429999999999999,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.3811559999999999,
+      "token_fingerprint_fnv1a64": "736516ee5f2b3692",
+      "token_ids_sha256_le_i32": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+      "tokenization_ms": 3.266996
+    },
+    {
+      "decode_forward_ms": 5921.306909000001,
+      "decode_forward_steps": 63,
+      "decode_forward_tokens_per_second": 10.639543088746862,
+      "decode_ms": 5921.7469009999995,
+      "decode_tokens_per_second": 10.807621647793217,
+      "eos_encountered": false,
+      "generated_tokens": 64,
+      "prefill_ms": 14081.383787,
+      "process_peak_rss_kib_to_date": 1814592,
+      "process_read_syscall_bytes_delta": 107,
+      "process_rss_kib_after_run": 1814592,
+      "process_storage_read_bytes_delta": 0,
+      "process_storage_read_mib_per_generated_token": 0.0,
+      "prompt_tokens": 512,
+      "response_tokens_per_second_including_prefill": 3.1994991683173866,
+      "sampling_ms": 0.004722,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.3794860000000001,
+      "token_fingerprint_fnv1a64": "736516ee5f2b3692",
+      "token_ids_sha256_le_i32": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+      "tokenization_ms": 2.819196
+    },
+    {
+      "decode_forward_ms": 6119.598676999999,
+      "decode_forward_steps": 63,
+      "decode_forward_tokens_per_second": 10.294792734821034,
+      "decode_ms": 6120.128317,
+      "decode_tokens_per_second": 10.45729708349839,
+      "eos_encountered": false,
+      "generated_tokens": 64,
+      "prefill_ms": 14103.266216,
+      "process_peak_rss_kib_to_date": 1814592,
+      "process_read_syscall_bytes_delta": 107,
+      "process_rss_kib_after_run": 1814592,
+      "process_storage_read_bytes_delta": 0,
+      "process_storage_read_mib_per_generated_token": 0.0,
+      "prompt_tokens": 512,
+      "response_tokens_per_second_including_prefill": 3.1646517055070302,
+      "sampling_ms": 0.004594,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.4692640000000002,
+      "token_fingerprint_fnv1a64": "736516ee5f2b3692",
+      "token_ids_sha256_le_i32": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+      "tokenization_ms": 3.0461300000000002
+    }
+  ],
+  "sampling_path": "native_greedy",
+  "stall_ms": 0.0,
+  "statistics": {
+    "decode_forward_ms": {
+      "max": 6135.698895999998,
+      "mean": 5998.510274399999,
+      "median": 5921.306909000001,
+      "min": 5907.900532,
+      "stddev_population": 105.67622661510319
+    },
+    "decode_forward_tokens_per_second": {
+      "max": 10.663686644479208,
+      "mean": 10.505844972029784,
+      "median": 10.639543088746862,
+      "min": 10.267778955233794,
+      "stddev_population": 0.18375996720723994
+    },
+    "decode_ms": {
+      "max": 6136.2061140000005,
+      "mean": 5998.9821174,
+      "median": 5921.7469009999995,
+      "min": 5908.339347,
+      "stddev_population": 105.71381873779366
+    },
+    "decode_tokens_per_second": {
+      "max": 10.832146943708716,
+      "mean": 10.671766792140719,
+      "median": 10.807621647793217,
+      "min": 10.429897368339931,
+      "stddev_population": 0.18671354521270647
+    },
+    "generated_tokens": {
+      "max": 64.0,
+      "mean": 64.0,
+      "median": 64.0,
+      "min": 64.0,
+      "stddev_population": 0.0
+    },
+    "prefill_ms": {
+      "max": 14365.467772,
+      "mean": 14032.543320600002,
+      "median": 14081.383787,
+      "min": 13801.521535,
+      "stddev_population": 210.06859652725637
+    },
+    "process_storage_read_mib_per_generated_token": {
+      "max": 0.0,
+      "mean": 0.0,
+      "median": 0.0,
+      "min": 0.0,
+      "stddev_population": 0.0
+    },
+    "prompt_tokens": {
+      "max": 512.0,
+      "mean": 512.0,
+      "median": 512.0,
+      "min": 512.0,
+      "stddev_population": 0.0
+    },
+    "response_tokens_per_second_including_prefill": {
+      "max": 3.2455073353108124,
+      "mean": 3.1952870857101567,
+      "median": 3.1994991683173866,
+      "min": 3.1567825235952416,
+      "stddev_population": 0.03217842982137607
+    },
+    "sampling_ms": {
+      "max": 0.004722,
+      "mean": 0.0045762,
+      "median": 0.004594,
+      "min": 0.004429999999999999,
+      "stddev_population": 0.0001225600261096581
+    },
+    "token_conversion_ms": {
+      "max": 0.4692640000000002,
+      "mean": 0.41092760000000006,
+      "median": 0.3811559999999999,
+      "min": 0.37674,
+      "stddev_population": 0.03954900677185212
+    }
+  },
+  "warmup_runs": 1
+}

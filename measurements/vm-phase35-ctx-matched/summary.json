@@ -1,0 +1,36 @@
+{
+  "hardware_scope": "Cloud Linux VM (2 vCPU Xeon @ 2.30GHz, 7.8 GiB RAM)",
+  "runs_per_config": 5,
+  "warmup_runs": 1,
+  "model": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  "paired_depth512_decode": {
+    "prompt_tokens": 512,
+    "gen_tokens": 64,
+    "configured_context": 576,
+    "raw_llama_bench_prefill_samples_tok_s": [
+      37.5687,
+      36.1771,
+      36.9495,
+      35.8866,
+      34.5237
+    ],
+    "raw_llama_bench_prefill_median_tok_s": 36.1771,
+    "raw_llama_bench_decode_samples_tok_s": [
+      9.886970614816455,
+      10.863207855244397,
+      9.389999503135513,
+      10.5159081743984,
+      12.113787927027627
+    ],
+    "raw_llama_bench_decode_median_tok_s": 10.5159081743984,
+    "kiln_bench_prefill_median_ms": 14157.982311,
+    "kiln_bench_prefill_median_tok_s": 36.163345083586044,
+    "kiln_bench_decode_median_tok_s": 10.57227519644164,
+    "kiln_bench_decode_forward_median_tok_s": 10.407955416211244,
+    "decode_parity_ratio_sampled_pct": 100.53601668166397,
+    "decode_parity_ratio_forward_pct": 98.97343380717253,
+    "exact_greedy_hash_consistency": true,
+    "token_ids_sha256": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197",
+    "verdict": "PASS"
+  }
+}

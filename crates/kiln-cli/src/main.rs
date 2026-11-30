@@ -565,6 +565,9 @@ enum Commands {
         /// Physical microbatch size for controlled comparisons.
         #[arg(long)]
         ubatch: Option<u32>,
+        /// Context size in tokens for controlled comparisons (defaults to system profile n_ctx).
+        #[arg(long, visible_alias = "context")]
+        ctx: Option<u32>,
         /// Explicitly select native greedy sampling (now the default unless --force-ffi-sampler is passed).
         #[arg(long)]
         native_greedy: bool,
@@ -1409,7 +1412,7 @@ async fn main() {
                 Err(error) => { eprintln!("search worker failed: {error}"); std::process::exit(1); }
             }
         }
-        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy: _, force_ffi_sampler, lazy_moe_experts, expert_cache_mb, json } => {
+        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, ctx, native_greedy: _, force_ffi_sampler, lazy_moe_experts, expert_cache_mb, json } => {
             let model = match model_library::resolve_model_identifier(&model) {
                 Ok(path) => path.display().to_string(),
                 Err(error) => { eprintln!("bench: {error}"); std::process::exit(2); }
@@ -1441,6 +1444,13 @@ async fn main() {
                     std::process::exit(2);
                 }
                 profile.n_batch = batch;
+            }
+            if let Some(ctx) = ctx {
+                if ctx == 0 {
+                    eprintln!("bench: --ctx must be at least 1");
+                    std::process::exit(2);
+                }
+                profile.n_ctx = ctx;
             }
             let microbatch = ubatch.unwrap_or(profile.n_batch.min(512));
             if microbatch == 0 || microbatch > profile.n_batch {
@@ -1483,9 +1493,25 @@ async fn main() {
                 }
             };
 
+            let prompt_tokens = match dispatcher.dispatch(RuntimeOp::Tokenize { text: prompt.clone() }) {
+                Ok(RuntimeResult::Tokens(tokens)) => tokens,
+                Ok(_) => {
+                    eprintln!("bench: backend returned an unexpected tokenization result");
+                    std::process::exit(1);
+                }
+                Err(error) => {
+                    eprintln!("bench: prompt tokenization failed: {error}");
+                    std::process::exit(1);
+                }
+            };
+            if let Err(error) = validate_bench_context(profile.n_ctx, prompt_tokens.len(), tokens) {
+                eprintln!("bench: {error}");
+                std::process::exit(2);
+            }
+
             let mut warmup_completed = 0usize;
             for index in 0..warmup {
-                if let Err(error) = bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy) {
+                if let Err(error) = bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy, profile.n_ctx) {
                     eprintln!("bench: warm-up run {} failed: {}", index + 1, error);
                     std::process::exit(1);
                 }
@@ -1495,7 +1521,7 @@ async fn main() {
             let mut measurements = Vec::with_capacity(runs);
             for index in 0..runs {
                 let io_before_run = process_io_bytes();
-                match bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy) {
+                match bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy, profile.n_ctx) {
                     Ok(mut result) => {
                         let per_run_io = process_io_delta(io_before_run, process_io_bytes());
                         result["process_read_syscall_bytes_delta"] =
@@ -1723,7 +1749,7 @@ fn benchmark_stats(measurements: &[serde_json::Value], key: &str) -> serde_json:
     values.sort_by(f64::total_cmp);
     let count = values.len();
     let mean = values.iter().sum::<f64>() / count as f64;
-    let median = if count % 2 == 0 {
+    let median = if count.is_multiple_of(2) {
         (values[count / 2 - 1] + values[count / 2]) / 2.0
     } else {
         values[count / 2]
@@ -1905,7 +1931,8 @@ fn warn_if_thread_oversubscribed(requested_threads: u32) {
 #[cfg(test)]
 mod cli_tests {
     use super::{
-        resolve_native_greedy, thread_oversubscription_warning, truncate_for_display, Cli, Commands,
+        resolve_native_greedy, thread_oversubscription_warning, truncate_for_display,
+        validate_bench_context, Cli, Commands,
     };
     use clap::Parser;
 
@@ -1999,12 +2026,65 @@ mod cli_tests {
     #[test]
     fn expert_cache_mb_flag_is_parsed_on_bench_and_run() {
         let bench_default = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
-        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, lazy_moe_experts: false, json: false, .. }));
+        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, lazy_moe_experts: false, json: false, ctx: None, .. }));
         let bench_set = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--expert-cache-mb", "4096", "--lazy-moe-experts", "--json"]).unwrap();
         assert!(matches!(bench_set.command, Commands::Bench { expert_cache_mb: Some(4096), lazy_moe_experts: true, json: true, .. }));
         let run_set = Cli::try_parse_from(["kiln", "run", "model.gguf", "--expert-cache-mb", "2048", "--lazy-moe-experts", "--json"]).unwrap();
         assert!(matches!(run_set.command, Commands::Run { expert_cache_mb: Some(2048), lazy_moe_experts: true, json: true, .. }));
     }
+
+    #[test]
+    fn context_flag_is_parsed_on_bench() {
+        let bench_ctx = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--ctx", "576"]).unwrap();
+        assert!(matches!(bench_ctx.command, Commands::Bench { ctx: Some(576), .. }));
+        let bench_context = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--context", "1024"]).unwrap();
+        assert!(matches!(bench_context.command, Commands::Bench { ctx: Some(1024), .. }));
+    }
+
+    #[test]
+    fn context_validation_rejects_sub_128_and_over_131072() {
+        assert!(validate_bench_context(127, 10, 10).is_err());
+        assert!(validate_bench_context(0, 10, 10).is_err());
+        assert!(validate_bench_context(131_073, 10, 10).is_err());
+        assert!(validate_bench_context(128, 64, 64).is_ok());
+        assert!(validate_bench_context(131_072, 1000, 1000).is_ok());
+    }
+
+    #[test]
+    fn context_validation_rejects_overflow() {
+        assert!(validate_bench_context(512, 500, 20).is_err());
+        assert!(validate_bench_context(576, 512, 64).is_ok());
+        assert!(validate_bench_context(576, 512, 65).is_err());
+    }
+}
+
+/// Validate that a requested benchmark context configuration is safe and sufficient
+/// for the prompt and generated tokens. Rejects out-of-range bounds (< 128 or > 131,072)
+/// and context overflows.
+pub fn validate_bench_context(
+    configured_ctx: u32,
+    prompt_len: usize,
+    max_new_tokens: usize,
+) -> Result<(), String> {
+    if configured_ctx < 128 {
+        return Err(format!(
+            "configured context ({configured_ctx}) is below minimum safe limit of 128"
+        ));
+    }
+    if configured_ctx > 131_072 {
+        return Err(format!(
+            "configured context ({configured_ctx}) exceeds maximum safe limit of 131072"
+        ));
+    }
+    let needed = prompt_len
+        .checked_add(max_new_tokens)
+        .ok_or_else(|| "context length arithmetic overflow".to_string())?;
+    if needed > configured_ctx as usize {
+        return Err(format!(
+            "benchmark requires at least {needed} context slots ({prompt_len} prompt + {max_new_tokens} generation), but configured n_ctx is {configured_ctx}"
+        ));
+    }
+    Ok(())
 }
 
 /// Track exactly which tokens were executed into the native KV cache.
@@ -2446,6 +2526,7 @@ fn bench_once(
     max_tokens: usize,
     eos_token: i32,
     native_greedy: bool,
+    configured_ctx: u32,
 ) -> Result<serde_json::Value, String> {
     use kiln_core::chat::{Sampler, SamplingStrategy};
     use kiln_runtime::{RuntimeOp, RuntimeResult};
@@ -2461,6 +2542,7 @@ fn bench_once(
     if prompt_tokens.is_empty() {
         return Err("prompt tokenized to an empty sequence".to_string());
     }
+    validate_bench_context(configured_ctx, prompt_tokens.len(), max_tokens)?;
 
     let prefill_start = std::time::Instant::now();
     let mut next_logits: Option<Vec<f32>> = None;

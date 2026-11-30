@@ -1,0 +1,32 @@
+{
+  "hardware_scope": "Cloud Linux VM (2 vCPU Xeon @ 2.30GHz, 7.8 GiB RAM)",
+  "runs_per_config": 5,
+  "warmup_runs": 1,
+  "model": "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+  "short_prompt": {
+    "prompt_tokens": 5,
+    "gen_tokens": 64,
+    "llama_bench_prefill_median_tok_s": 22.2744,
+    "llama_bench_decode_median_tok_s": 12.1595,
+    "kiln_bench_prefill_median_ms": 230.60020500000002,
+    "kiln_bench_decode_median_tok_s": 12.322701974832752,
+    "kiln_bench_decode_forward_median_tok_s": 12.131114847708004,
+    "decode_parity_ratio_pct": 101.34217669174515,
+    "sampling_latency_median_ms": 0.006539999999999999,
+    "exact_greedy_hash_consistency": true,
+    "token_ids_sha256": "eb52e41a2f06e1f45a3aa3e0fc5dcc93c1e6cb7e71d751613b15928de530d2f9"
+  },
+  "long_prompt": {
+    "prompt_tokens": 512,
+    "gen_tokens": 64,
+    "llama_bench_prefill_median_tok_s": 36.174,
+    "llama_bench_decode_median_tok_s": 11.8271,
+    "kiln_bench_prefill_median_ms": 14081.383787,
+    "kiln_bench_decode_median_tok_s": 10.807621647793217,
+    "kiln_bench_decode_forward_median_tok_s": 10.639543088746862,
+    "decode_parity_ratio_pct": 91.38014938398439,
+    "sampling_latency_median_ms": 0.004594,
+    "exact_greedy_hash_consistency": true,
+    "token_ids_sha256": "fcdab3e707f60b2458173ec6215277bbec84b028f8a065232aed4d0eb7b03197"
+  }
+}

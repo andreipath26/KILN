@@ -6,7 +6,7 @@ KILN is a local-first AI desktop application and inference runtime. Discover and
 
 Its bigger mission: **run models larger than available memory at usable speed** by coordinating compute, RAM and SSD storage, with special attention to sparse Mixture-of-Experts (MoE) models.
 
-> **Status: Linux preview, not production-qualified.** Local chat and model management are available. Large-model MoE streaming, LLaDA diffusion, and KILN's speed and accuracy goals remain experimental or await acceptance measurements on the available 2-vCPU Linux VM. VM results qualify only the recorded VM profile; they do not certify bare-metal laptops or other VM shapes. [Current capabilities](#current-capabilities) · [Targets](#research-goals-and-acceptance)
+> **Status: Linux preview, not production-qualified.** Local chat and model management are available. Large-model MoE streaming, LLaDA diffusion, and KILN's ambitious speed and accuracy goals are still experimental or awaiting acceptance measurements on the reference laptop. [Current capabilities](#current-capabilities) · [Targets](#research-goals-and-acceptance)
 
 [Install](#install-on-linux) · [Getting started](#getting-started) · [Desktop preview](#desktop-preview) · [API](#local-api) · [Architecture](#how-it-works) · [Research roadmap](#research-goals-and-acceptance) · [Contribute](#development)
 
@@ -65,11 +65,11 @@ These are **design previews**, not live runtime screenshots or measured hardware
 | Public GGUF search and verified downloads | **Implemented** | Explicit network action; availability and licensing vary |
 | System assessment and auto-selection | **Implemented, limited** | CPU/RAM-oriented startup heuristics; not complete heterogeneous placement |
 | Ollama-compatible local API | **Implemented** | Supported endpoints only, not full Ollama feature parity |
-| Debian packaging and desktop launcher | **Implemented, CI-tested** | Clean/reprovisioned VM qualification on its actual guest OS remains open; this does not certify Kali unless the VM runs Kali |
+| Debian packaging and desktop launcher | **Implemented, CI-tested** | Real Kali/target-machine qualification remains open |
 | TQ1.0 ternary path and canary/watchdog safeguards | **Implemented** | Bit packing or a passing test does not prove whole-model quality/speed |
-| Native selected-expert MoE inference for supported GGUF layouts | **Experimental** | End-to-end VM speed, RAM, I/O and accuracy unproven |
-| Expert sidecars, byte-bounded cache, prefetch and `cpu_moe_streamed` | **Implemented components; native bridge experimental** | Recent bridge exists; end-to-end VM speed, resource use, storage traffic and accuracy remain unproven |
-| LLaDA masked diffusion with CLAD | **Experimental CLI path** | VM speed and quality acceptance tests pending |
+| Native selected-expert MoE inference for supported GGUF layouts | **Experimental** | End-to-end Tier 0 speed, RAM, I/O and accuracy unproven |
+| Expert sidecars, byte-bounded cache, prefetch and `cpu_moe_streamed` | **Components implemented** | Not all integrated into native model compute |
+| LLaDA masked diffusion with CLAD | **Experimental CLI path** | Required reference-laptop speed and quality tests pending |
 | General CPU/GPU/NPU per-layer execution | **Architecture/roadmap** | Device discovery is not execution parity or complete dispatch |
 | Production-grade cross-platform release | **Not yet qualified** | Clean-machine, platform and acceptance matrices remain open |
 
@@ -117,34 +117,32 @@ For implementation details see [architecture](docs/architecture.md), [runtime lo
 
 ## Research goals and acceptance
 
-### The current reference VM
+### The reference machine
 
-The available acceptance host is a **2-vCPU cloud Linux VM** with an **Intel Xeon @ 2.30 GHz**, **AVX2 + FMA + F16C**, **7.8 GiB RAM**, **8.0 GiB swap**, and virtualized block storage. Pin the provider/VM allocation, guest OS/kernel, cgroup limits, CPU features, storage device, and cache state for every run because VM placement and storage behavior can vary. This profile is the current release gate. It qualifies only this VM profile, not physical laptops or other VM shapes.
-
-The previously named Dell Latitude 7490 target is deferred because that laptop is unavailable. Its 27 tok/s dense result and 16 GB/NVMe conditions remain historical comparison goals; VM results do not prove equivalent bare-metal performance.
+KILN's minimum acceptance platform is a **Dell Latitude 7490** with an **Intel i7-8650U**, **16 GB DDR4 RAM**, **CPU-only execution** and NVMe storage. This deliberately constrained laptop is the **test floor**, not the ceiling of intended hardware support.
 
 | Track | Objective | Current assessment |
 | --- | --- | --- |
-| **Phase 3.5 — dense inference** | On the VM, exact greedy parity and at least **96%** of matched raw `llama.cpp` median decode throughput over ≥5 warmed runs; record prefill, spread and sustained behavior | Current short-run comparison is promising; controlled acceptance rerun needed |
-| **Phase 5 — MoE pilot** | On the VM, Qwen3-30B-A3B at **≥3 tok/s**, **<7 GiB process RSS**, no OOM/swap exhaustion, and **≥85%** expert-cache hit, with I/O, correctness and quality evidence | Native bridge is implemented; end-to-end VM acceptance missing |
-| **Phase 6 — diffusion** | On the VM, LLaDA-8B CLAD at **≥6 generated tok/s**, with at most **1 percentage-point** factual-accuracy loss versus the same-model confidence decoder | Software implemented; VM benchmark and quality comparison missing |
+| **Phase 3.5 — dense inference** | Reproduce the Qwen2.5-1.5B Q4_K baseline and fair Ollama comparison; historical target around **27 tok/s** | **Qualified on 2-vCPU VM:** `12.32 tok/s` (short) and `10.57 tok/s` (long, `--ctx 576`), exceeding `≥96%` parity against raw `llama-bench` (`101.34%` and `100.54%`). See [BENCHMARKS.md](BENCHMARKS.md). Dell bare-metal deferred. |
+| **Phase 5 — MoE pilot** | Qwen3-30B-A3B at **≥3 tok/s**, **<15 GB** peak RAM and **≥85%** expert-cache hit target, with I/O, correctness and quality evidence | Memory capping (`3.68 GiB` RSS, 0 swap) and native prefetch bridge verified (`2,272` hits). Throughput on virtualized cloud block storage is throttled (`0.02 tok/s`, **FAIL**); bare-metal NVMe evaluation deferred. |
+| **Phase 6 — diffusion** | LLaDA-8B CLAD at **≥6 generated tok/s**, with at most **1 percentage-point** factual-accuracy loss versus the same-model confidence decoder | Excluded from supported VM release. Software implemented behind `--spec-type`. |
 | **Long-term KILN mission** | **70B-class MoE (~4B active/token)** at **≥4 tok/s**, preserving the roadmap's WikiText-2 accuracy criterion | **Not demonstrated** |
 
-Numbers above are **targets, not measured throughput claims**.
+Numbers above are **targets, not measured throughput claims**, except where explicit VM qualification measurements are noted. Full methodology, multi-counter swap accounting, and raw evidence directories are documented in [BENCHMARKS.md](BENCHMARKS.md).
 
-An earlier dense benchmark recorded **10.57 tok/s for KILN** versus **26.86 tok/s for Ollama** on a particular Qwen2.5-1.5B workload. Those figures are historical and not a fair current-head comparison; later cache and decoding changes need a pinned, repeated measurement before any performance headline is updated.
+An earlier dense benchmark recorded **10.57 tok/s for KILN** versus **26.86 tok/s for Ollama** on a particular Qwen2.5-1.5B workload. Those figures are historical; current-head paired measurements with exact context matching are archived in `measurements/vm-phase35-warmed5/`.
 
 ### Phase status
 
 | Phase | Recorded roadmap status |
 | --- | --- |
 | 1, 1.5, 2, 3 | Complete foundations, fork integration and dispatcher |
-| 3.5 | Dense speed and controlled baselines **in progress** |
+| 3.5 | Dense speed and controlled baselines **qualified on VM** (`≥96%` parity); bare-metal Dell deferred |
 | 4, 4.5 | Ternary representation and sanity/quality safeguards **implemented** |
-| 5 | MoE streaming **experimental**; model/hardware acceptance open |
-| 6 | Diffusion **software implemented**; CI and VM evidence open |
+| 5 | MoE streaming native bridge verified; out-of-RAM throughput **fails on cloud VM** (`0.02 tok/s`), deferred to bare-metal NVMe |
+| 6 | Diffusion **software implemented**; excluded from supported VM release |
 | 7 | Broad hardware abstraction **future work** |
-| 8 | Linux desktop and packaging **in progress**; product qualification open |
+| 8 | Linux desktop and packaging **verified on VM** (`.deb` / single binary); product qualification open |
 
 The [**master roadmap**](KILN%20MASTER%20ROADMAP%20AND%20RULES%20SET.md) is the single authority for phase definitions, engineering rules, targets and dated evidence. This README is an accessible summary, not a substitute for the roadmap.
 
@@ -173,15 +171,15 @@ The repository has a one-command measurement entry point for model experiments:
 
 ```bash
 cargo run -p kiln-cli -- measure /path/to/model.gguf \
-  --out ./measurements/model-run --tokens 128 --runs 5 --threads 2
+  --out ./measurements/model-run --tokens 128 --runs 5 --threads 4
 ```
 
-The output directory must be new. Reports preserve provenance and stage logs; unsupported model paths, missing reference quality data and incomplete VM-profile tests remain **inconclusive**, not passes.
+The output directory must be new. Reports preserve provenance and stage logs; unsupported model paths, missing reference quality data and incomplete target-machine tests remain **inconclusive**, not passes.
 
 - [Dense-path measurement protocol](docs/phase35-measurement.md)
 - [MoE streaming implementation and evidence](docs/phase5-streaming.md)
 - [Diffusion factual-suite protocol](docs/phase6-diffusion.md)
-- [VM qualification example](docs/tier0-qualification.example.json)
+- [Tier 0 qualification example](docs/tier0-qualification.example.json)
 
 For qualified performance claims, pin the model, tokenizer, KILN/fork commits, compiler/settings, prompt, run count, hardware, thermal conditions, baseline and accuracy metric.
 

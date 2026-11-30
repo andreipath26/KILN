@@ -26,7 +26,10 @@ struct kiln_llama {
     uint64_t cache_hits;
     uint64_t cache_misses;
     uint64_t bytes_streamed;
+    int32_t last_prefetch_layer;
 };
+
+static bool kiln_llama_eval_callback(struct ggml_tensor* t, bool ask, void* user_data);
 
 kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_params* params) {
     if (!model_path) return NULL;
@@ -63,8 +66,23 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
         cparams.n_batch = 512;
         cparams.n_ubatch = 512;
     }
+
+    struct kiln_llama* k = (struct kiln_llama*)calloc(1, sizeof(struct kiln_llama));
+    if (!k) {
+        llama_model_free(model);
+        return NULL;
+    }
+    k->model = model;
+    k->lazy_moe_experts = params && (params->lazy_moe_experts != 0);
+    k->last_prefetch_layer = -1;
+    if (k->lazy_moe_experts) {
+        cparams.cb_eval = kiln_llama_eval_callback;
+        cparams.cb_eval_user_data = k;
+    }
+
     struct llama_context* ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
+        free(k);
         llama_model_free(model);
         return NULL;
     }
@@ -76,13 +94,6 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
     const struct llama_vocab* vocab = llama_model_get_vocab(model);
     int32_t n_vocab = llama_vocab_n_tokens(vocab);
 
-    struct kiln_llama* k = (struct kiln_llama*)calloc(1, sizeof(struct kiln_llama));
-    if (!k) {
-        llama_free(ctx);
-        llama_model_free(model);
-        return NULL;
-    }
-    k->model   = model;
     k->ctx     = ctx;
     k->vocab   = vocab;
     k->n_vocab = n_vocab;
@@ -97,7 +108,6 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
     k->batch_capacity = (cparams.n_batch > 0 && cparams.n_batch <= (uint32_t)INT32_MAX)
         ? (int32_t)cparams.n_batch : 512;
     k->batch = llama_batch_init(k->batch_capacity, 0, 1);
-    k->lazy_moe_experts = params && (params->lazy_moe_experts != 0);
     k->prefetch_cb = nullptr;
     k->prefetch_user_data = nullptr;
     k->cache_hits = 0;
@@ -158,6 +168,45 @@ void kiln_llama_get_cache_stats(kiln_llama_t h, uint64_t* hits, uint64_t* misses
     if (bytes_streamed) *bytes_streamed = k ? k->bytes_streamed : 0;
 }
 
+static bool kiln_llama_eval_callback(struct ggml_tensor* t, bool ask, void* user_data) {
+    if (!t || !user_data) return true;
+    struct kiln_llama* k = (struct kiln_llama*)user_data;
+    if (!k->lazy_moe_experts) return false;
+    if (t->op == GGML_OP_MUL_MAT_ID) {
+        if (ask) {
+            return true;
+        }
+        int32_t layer = 0;
+        if (t->src[0] && t->src[0]->name[0]) {
+            const char* name = t->src[0]->name;
+            if (strncmp(name, "blk.", 4) == 0) {
+                layer = (int32_t)atoi(name + 4);
+            }
+        }
+        if (layer != k->last_prefetch_layer) {
+            k->last_prefetch_layer = layer;
+            if (t->src[2]) {
+                int64_t n_elem = ggml_nelements(t->src[2]);
+                if (n_elem > 0 && n_elem <= 256) {
+                    int32_t expert_ids_buf[256];
+                    const int32_t* expert_ids = nullptr;
+                    if (t->src[2]->data) {
+                        expert_ids = (const int32_t*)t->src[2]->data;
+                    } else {
+                        ggml_backend_tensor_get(t->src[2], expert_ids_buf, 0, (size_t)n_elem * sizeof(int32_t));
+                        expert_ids = expert_ids_buf;
+                    }
+                    if (expert_ids) {
+                        kiln_llama_prefetch_experts((kiln_llama_t)k, layer, expert_ids, (int32_t)n_elem);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    return ask ? false : true;
+}
+
 int32_t kiln_llama_n_vocab(kiln_llama_t h) {
     struct kiln_llama* k = (struct kiln_llama*)h;
     return k ? k->n_vocab : 0;
@@ -216,6 +265,7 @@ int32_t kiln_llama_diffusion_step(
         k->batch.seq_id[i][0] = 0;
         k->batch.logits[i] = 1;
     }
+    k->last_prefetch_layer = -1;
     const int32_t decode_rc = llama_decode(k->ctx, k->batch);
     if (decode_rc != 0) {
         k->n_past = 0;
@@ -299,6 +349,7 @@ int32_t kiln_llama_decode(
         k->batch.logits[i]      = (request_last_logits != 0 && i == n_tokens - 1) ? 1 : 0;
     }
     k->batch.n_tokens = n_tokens;
+    k->last_prefetch_layer = -1;
 
     int32_t rc = llama_decode(k->ctx, k->batch);
     if (rc == 0) k->n_past = pos_offset + n_tokens;
@@ -374,6 +425,7 @@ int32_t kiln_llama_verify_greedy_draft(
         // Every candidate boundary must be checked against its predecessor.
         k->batch.logits[i] = 1;
     }
+    k->last_prefetch_layer = -1;
     if (llama_decode(k->ctx, k->batch) != 0) return -1;
     k->n_past = before + n;
 
