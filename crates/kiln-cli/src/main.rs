@@ -368,8 +368,8 @@ enum Commands {
         /// Decoder: CLAD attention clusters or vanilla top-confidence transfer schedule.
         #[arg(long, value_parser = ["clad", "confidence"], default_value = "clad")]
         decoder: String,
-        /// CPU worker threads; defaults to available parallelism.
-        #[arg(long)]
+        /// CPU worker threads; defaults to physical core count.
+        #[arg(long, short = 't')]
         threads: Option<usize>,
         /// Emit structured JSON with decode speed and generation metadata.
         #[arg(long)]
@@ -385,9 +385,12 @@ enum Commands {
         /// Preserve executed KV tokens between turns; uses a generic text dialogue format.
         #[arg(long)]
         keep_context: bool,
-        /// Experimental greedy fast path: bypass vocabulary-sized logits transfers.
+        /// Explicitly select the native C++ greedy fast path (now the default unless --force-ffi-sampler is passed).
         #[arg(long, conflicts_with = "spec_type")]
         native_greedy: bool,
+        /// Force the Rust FFI logits sampler path instead of the default native greedy sampler.
+        #[arg(long, conflicts_with_all = ["native_greedy", "spec_type"])]
+        force_ffi_sampler: bool,
         /// Experimental exact n-gram speculative decode mode.
         #[arg(long, value_parser = ["ngram-mod"])]
         spec_type: Option<String>,
@@ -436,7 +439,7 @@ enum Commands {
         max_tokens: usize,
         #[arg(long, default_value_t = 256)]
         window_tokens: usize,
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         #[arg(long)]
         lazy_moe_experts: bool,
@@ -455,7 +458,7 @@ enum Commands {
         assistant_fragment: String,
         #[arg(long, default_value_t = 5)]
         runs: usize,
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         #[arg(long)]
         batch: Option<u32>,
@@ -474,7 +477,7 @@ enum Commands {
         continuation: String,
         #[arg(long, default_value_t = 256)]
         max_mib: usize,
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         #[arg(long)]
         json: bool,
@@ -491,7 +494,7 @@ enum Commands {
         runs: usize,
         #[arg(long, default_value_t = 1)]
         warmup: usize,
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         #[arg(long)]
         batch: Option<u32>,
@@ -549,7 +552,7 @@ enum Commands {
         #[arg(long, default_value_t = 1)]
         warmup: usize,
         /// Override the detected CPU thread count for controlled comparisons.
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         /// Override the detected batch size for controlled comparisons.
         #[arg(long)]
@@ -557,9 +560,12 @@ enum Commands {
         /// Physical microbatch size for controlled comparisons.
         #[arg(long)]
         ubatch: Option<u32>,
-        /// Compare native greedy sampling against Rust vocabulary logits sampling.
+        /// Explicitly select native greedy sampling (now the default unless --force-ffi-sampler is passed).
         #[arg(long)]
         native_greedy: bool,
+        /// Force the Rust FFI logits sampler path instead of the default native greedy sampler.
+        #[arg(long, conflicts_with = "native_greedy")]
+        force_ffi_sampler: bool,
         /// Opt into on-demand mmap reads for supported MoE expert tensors.
         #[arg(long)]
         lazy_moe_experts: bool,
@@ -588,7 +594,7 @@ enum Commands {
         #[arg(long, default_value_t = 3)]
         runs: usize,
         /// CPU worker threads.
-        #[arg(long)]
+        #[arg(long, short = 't')]
         threads: Option<u32>,
         /// FP16 reference GGUF; requires --corpus to enable quality comparison.
         #[arg(long)]
@@ -1251,6 +1257,9 @@ async fn main() {
 
             match cases {
                 Ok(cases) => {
+                    if let Some(t) = threads {
+                        warn_if_thread_oversubscribed(u32::try_from(t).unwrap_or(u32::MAX));
+                    }
                     if let Err(error) = phase6_diffusion::run_cases(
                         &model, &cases, max_tokens, steps, block_length, threshold, threads, json, &decoder,
                     ) {
@@ -1264,7 +1273,7 @@ async fn main() {
                 }
             }
         }
-        Commands::Run { model, max_tokens, keep_context, native_greedy, spec_type, lazy_moe_experts } => {
+        Commands::Run { model, max_tokens, keep_context, native_greedy, force_ffi_sampler, spec_type, lazy_moe_experts } => {
             if max_tokens == 0 {
                 eprintln!("run: --max-tokens must be at least 1");
                 std::process::exit(2);
@@ -1273,6 +1282,7 @@ async fn main() {
                 eprintln!("run: --native-greedy cannot be combined with --spec-type; n-gram verification already uses the native greedy target path");
                 std::process::exit(2);
             }
+            let use_native_greedy = resolve_native_greedy(force_ffi_sampler);
             let selected_model = if model == "auto" {
                 match model_library::resolve_auto_model() {
                     Ok(path) => {
@@ -1288,7 +1298,7 @@ async fn main() {
                 }
             };
             if let Err(error) = run_interactive(
-                &selected_model, max_tokens, keep_context, native_greedy,
+                &selected_model, max_tokens, keep_context, use_native_greedy,
                 spec_type.as_deref() == Some("ngram-mod"),
                 lazy_moe_experts,
             ) {
@@ -1311,6 +1321,9 @@ async fn main() {
             model, text_file, max_tokens, window_tokens, threads,
             lazy_moe_experts, json,
         } => {
+            if let Some(t) = threads {
+                warn_if_thread_oversubscribed(t);
+            }
             if let Err(error) = quality_eval::run(
                 &model, &text_file, max_tokens, window_tokens,
                 threads, lazy_moe_experts, json,
@@ -1321,6 +1334,9 @@ async fn main() {
         },
         Commands::BenchSpec { model, prompt, tokens, runs, warmup,
             threads, batch, ubatch, ngram, draft_max, json } => {
+            if let Some(t) = threads {
+                warn_if_thread_oversubscribed(t);
+            }
             if let Err(error) = phase35_spec_bench::run(
                 model, prompt, tokens, runs, warmup, threads, batch, ubatch,
                 ngram, draft_max, json
@@ -1331,6 +1347,9 @@ async fn main() {
         },
         Commands::BenchKv { model, first_prompt, second_prompt, assistant_fragment,
             runs, threads, batch, ubatch, json } => {
+            if let Some(t) = threads {
+                warn_if_thread_oversubscribed(t);
+            }
             if let Err(error) = phase35_kv_bench::run(
                 model, first_prompt, second_prompt, assistant_fragment,
                 runs, threads, batch, ubatch, json
@@ -1341,6 +1360,9 @@ async fn main() {
         },
         Commands::BenchKvSnapshot { model, prompt, continuation, max_mib,
             threads, json } => {
+            if let Some(t) = threads {
+                warn_if_thread_oversubscribed(t);
+            }
             if let Err(error) = phase35_kv_bench::run_snapshot(
                 model, prompt, continuation, max_mib, threads, json
             ) {
@@ -1377,7 +1399,7 @@ async fn main() {
                 Err(error) => { eprintln!("search worker failed: {error}"); std::process::exit(1); }
             }
         }
-        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy, lazy_moe_experts, json } => {
+        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy: _, force_ffi_sampler, lazy_moe_experts, json } => {
             let model = match model_library::resolve_model_identifier(&model) {
                 Ok(path) => path.display().to_string(),
                 Err(error) => { eprintln!("bench: {error}"); std::process::exit(2); }
@@ -1398,8 +1420,10 @@ async fn main() {
                     eprintln!("bench: --threads must be at least 1");
                     std::process::exit(2);
                 }
+                warn_if_thread_oversubscribed(threads);
                 profile.n_threads = threads;
             }
+            let use_native_greedy = resolve_native_greedy(force_ffi_sampler);
             if let Some(batch) = batch {
                 if batch == 0 {
                     eprintln!("bench: --batch must be at least 1");
@@ -1446,7 +1470,7 @@ async fn main() {
 
             let mut warmup_completed = 0usize;
             for index in 0..warmup {
-                if let Err(error) = bench_once(&mut dispatcher, &prompt, tokens, eos, native_greedy) {
+                if let Err(error) = bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy) {
                     eprintln!("bench: warm-up run {} failed: {}", index + 1, error);
                     std::process::exit(1);
                 }
@@ -1456,7 +1480,7 @@ async fn main() {
             let mut measurements = Vec::with_capacity(runs);
             for index in 0..runs {
                 let io_before_run = process_io_bytes();
-                match bench_once(&mut dispatcher, &prompt, tokens, eos, native_greedy) {
+                match bench_once(&mut dispatcher, &prompt, tokens, eos, use_native_greedy) {
                     Ok(mut result) => {
                         let per_run_io = process_io_delta(io_before_run, process_io_bytes());
                         result["process_read_syscall_bytes_delta"] =
@@ -1504,7 +1528,7 @@ async fn main() {
                 "requested_threads": profile.n_threads,
                 "requested_batch": profile.n_batch,
                 "requested_microbatch": microbatch,
-                "sampling_path": if native_greedy { "native_greedy" } else { "rust_logits_greedy" },
+                "sampling_path": if use_native_greedy { "native_greedy" } else { "rust_logits_greedy" },
                 "lazy_moe_experts": lazy_moe_experts,
                 "measured_runs": runs,
                 "load_ms": load_ms,
@@ -1632,6 +1656,9 @@ async fn main() {
         },
         Commands::Measure { model, out, tokens, runs, threads, reference, corpus,
             cache_mib, min_tps, max_rss_gib } => {
+            if let Some(t) = threads {
+                warn_if_thread_oversubscribed(t);
+            }
             if let Err(error) = measure::run(model, out, tokens, runs, threads, reference,
                 corpus, cache_mib, min_tps, max_rss_gib) {
                 eprintln!("measure: {error}");
@@ -1816,25 +1843,80 @@ fn truncate_for_display(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn resolve_native_greedy(force_ffi_sampler: bool) -> bool {
+    !force_ffi_sampler
+}
+
+fn thread_oversubscription_warning(requested_threads: u32, physical_cores: u32) -> Option<String> {
+    if requested_threads > physical_cores {
+        Some(format!(
+            "warning: --threads {requested_threads} exceeds detected physical core count ({physical_cores}); \
+             hyperthread oversubscription typically causes a 26-30% decode throughput regression on memory-bound LLM inference"
+        ))
+    } else {
+        None
+    }
+}
+
+fn warn_if_thread_oversubscribed(requested_threads: u32) {
+    if let Some(msg) = thread_oversubscription_warning(requested_threads, kiln_runtime::physical_cores()) {
+        eprintln!("{msg}");
+    }
+}
+
 #[cfg(test)]
 mod cli_tests {
-    use super::{truncate_for_display, Cli, Commands};
+    use super::{
+        resolve_native_greedy, thread_oversubscription_warning, truncate_for_display, Cli, Commands,
+    };
     use clap::Parser;
 
     #[test]
-    fn native_greedy_remains_explicit_opt_in() {
+    fn native_greedy_is_default_unless_force_ffi_sampler() {
         let default = Cli::try_parse_from(["kiln", "run", "model.gguf"]).unwrap();
         assert!(matches!(default.command,
-            Commands::Run { native_greedy: false, .. }));
-        let selected = Cli::try_parse_from(["kiln", "run", "model.gguf", "--native-greedy"]).unwrap();
-        assert!(matches!(selected.command,
-            Commands::Run { native_greedy: true, .. }));
-        let baseline_bench = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
-        assert!(matches!(baseline_bench.command,
-            Commands::Bench { native_greedy: false, .. }));
-        let tuned = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--native-greedy"]).unwrap();
-        assert!(matches!(tuned.command,
-            Commands::Bench { native_greedy: true, .. }));
+            Commands::Run { native_greedy: false, force_ffi_sampler: false, .. }));
+        assert!(resolve_native_greedy(false));
+
+        let explicit_native = Cli::try_parse_from(["kiln", "run", "model.gguf", "--native-greedy"]).unwrap();
+        assert!(matches!(explicit_native.command,
+            Commands::Run { native_greedy: true, force_ffi_sampler: false, .. }));
+        assert!(resolve_native_greedy(false));
+
+        let forced_ffi = Cli::try_parse_from(["kiln", "run", "model.gguf", "--force-ffi-sampler"]).unwrap();
+        assert!(matches!(forced_ffi.command,
+            Commands::Run { native_greedy: false, force_ffi_sampler: true, .. }));
+        assert!(!resolve_native_greedy(true));
+
+        assert!(Cli::try_parse_from([
+            "kiln", "run", "model.gguf", "--native-greedy", "--force-ffi-sampler",
+        ]).is_err());
+
+        let default_bench = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
+        assert!(matches!(default_bench.command,
+            Commands::Bench { native_greedy: false, force_ffi_sampler: false, .. }));
+        let tuned_bench = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--native-greedy"]).unwrap();
+        assert!(matches!(tuned_bench.command,
+            Commands::Bench { native_greedy: true, force_ffi_sampler: false, .. }));
+        let forced_ffi_bench = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--force-ffi-sampler"]).unwrap();
+        assert!(matches!(forced_ffi_bench.command,
+            Commands::Bench { native_greedy: false, force_ffi_sampler: true, .. }));
+        assert!(Cli::try_parse_from([
+            "kiln", "bench", "model.gguf", "--native-greedy", "--force-ffi-sampler",
+        ]).is_err());
+    }
+
+    #[test]
+    fn thread_oversubscription_diagnostic_warns_above_physical_cores() {
+        assert!(thread_oversubscription_warning(4, 4).is_none());
+        assert!(thread_oversubscription_warning(2, 4).is_none());
+        let msg = thread_oversubscription_warning(8, 4).expect("expected warning");
+        assert!(msg.contains("8"));
+        assert!(msg.contains("4"));
+        assert!(msg.contains("26-30%"));
+
+        let short_flag = Cli::try_parse_from(["kiln", "bench", "model.gguf", "-t", "8"]).unwrap();
+        assert!(matches!(short_flag.command, Commands::Bench { threads: Some(8), .. }));
     }
 
     #[test]
@@ -1855,13 +1937,16 @@ mod cli_tests {
             "kiln", "run", "model.gguf", "--spec-type", "ngram-mod",
         ]).unwrap();
         assert!(matches!(selected.command, Commands::Run {
-            spec_type: Some(ref kind), native_greedy: false, ..
+            spec_type: Some(ref kind), native_greedy: false, force_ffi_sampler: false, ..
         } if kind == "ngram-mod"));
         assert!(Cli::try_parse_from([
             "kiln", "run", "model.gguf", "--spec-type", "unknown",
         ]).is_err());
         assert!(Cli::try_parse_from([
             "kiln", "run", "model.gguf", "--spec-type", "ngram-mod", "--native-greedy",
+        ]).is_err());
+        assert!(Cli::try_parse_from([
+            "kiln", "run", "model.gguf", "--spec-type", "ngram-mod", "--force-ffi-sampler",
         ]).is_err());
     }
 
@@ -2388,7 +2473,7 @@ fn bench_once(
         "sampling_path": if native_greedy { "native_greedy" } else { "rust_logits_greedy" },
         "generated_tokens": generated_tokens,
         "token_fingerprint_fnv1a64": format!("{token_fingerprint_fnv1a64:016x}"),
-        "token_ids_sha256_le_i32": format!("{:x}", token_ids_sha256.finalize()),
+        "token_ids_sha256_le_i32": token_ids_sha256.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "eos_encountered": eos_encountered,
         "tokenization_ms": tokenization_ms,
         "prefill_ms": prefill_ms,

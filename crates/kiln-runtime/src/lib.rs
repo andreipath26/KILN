@@ -7,7 +7,7 @@ pub mod loader;
 pub use ffi::{LlamaContext, LlamaError, KvSnapshot};
 pub use loader::{find_existing, Library, LoadError};
 pub mod profile;
-pub use profile::{SystemProfile, Tier};
+pub use profile::{physical_cores, SystemProfile, Tier};
 pub mod runtime_dispatch;
 pub mod backends;
 pub use runtime_dispatch::{RuntimeBackend, RuntimeDispatcher, RuntimeError, RuntimeOp, RuntimeResult};

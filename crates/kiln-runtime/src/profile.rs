@@ -1,13 +1,14 @@
 //! System profile. Probed at first run, read on every run.
 //! See docs/architecture.md.
 //!
-//! No external crates. Core count from std. RAM from /proc/meminfo
-//! on Linux, sysctl on macOS, GlobalMemoryStatusEx on Windows. The
-//! first version targets Linux only; the other platforms return
-//! defaults and are flagged in the profile.
+//! No external crates. Core count from std + Linux sysfs topology. RAM from
+//! /proc/meminfo on Linux, sysctl on macOS, GlobalMemoryStatusEx on Windows.
+//! The first version targets Linux only; the other platforms return defaults
+//! and are flagged in the profile.
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct SystemProfile {
@@ -31,12 +32,11 @@ pub enum Tier {
 impl SystemProfile {
     /// Probe the current machine and return a fresh profile.
     pub fn probe() -> Self {
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(4);
+        let cores = logical_cores();
+        let physical = detect_physical_cores(cores);
         let ram_gb = read_ram_gb().unwrap_or(8);
         let tier = classify(cores, ram_gb);
-        let (n_ctx, n_batch, n_threads) = params_for(tier, cores);
+        let (n_ctx, n_batch, n_threads) = params_for(tier, physical);
         Self {
             n_ctx,
             n_batch,
@@ -79,6 +79,66 @@ impl SystemProfile {
         );
         fs::write(&path, text)
     }
+}
+
+/// Return the detected physical CPU core count (falling back to logical
+/// parallelism when topology metadata is unavailable).
+pub fn physical_cores() -> u32 {
+    detect_physical_cores(logical_cores())
+}
+
+fn logical_cores() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4)
+}
+
+fn detect_physical_cores(logical: u32) -> u32 {
+    sysfs_physical_cores()
+        .unwrap_or(logical)
+        .clamp(1, logical.max(1))
+}
+
+#[cfg(target_os = "linux")]
+fn sysfs_physical_cores() -> Option<u32> {
+    parse_sysfs_physical_cores(Path::new("/sys/devices/system/cpu"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sysfs_physical_cores() -> Option<u32> {
+    None
+}
+
+fn parse_sysfs_physical_cores(cpu_root: &Path) -> Option<u32> {
+    let entries = fs::read_dir(cpu_root).ok()?;
+    let mut cores = HashSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        let Some(suffix) = name.strip_prefix("cpu") else { continue; };
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let cpu_dir = entry.path();
+        if let Ok(online) = fs::read_to_string(cpu_dir.join("online")) {
+            if online.trim() == "0" {
+                continue;
+            }
+        }
+        let topology = cpu_dir.join("topology");
+        let Ok(core_raw) = fs::read_to_string(topology.join("core_id")) else {
+            continue;
+        };
+        let Ok(core_id) = core_raw.trim().parse::<u32>() else {
+            continue;
+        };
+        let package_id = fs::read_to_string(topology.join("physical_package_id"))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        cores.insert((package_id, core_id));
+    }
+    (!cores.is_empty()).then_some(cores.len() as u32)
 }
 
 pub fn profile_path() -> PathBuf {
@@ -149,15 +209,15 @@ fn classify(cores: u32, ram_gb: u32) -> Tier {
     else { Tier::Server }
 }
 
-fn params_for(tier: Tier, cores: u32) -> (u32, u32, u32) {
-    // n_threads caps at physical cores where known. Hyperthreads do
-    // not help a memory-bound matmul; they contend for the same
-    // memory bus. On Tier0 that is 4.
+fn params_for(tier: Tier, physical_cores: u32) -> (u32, u32, u32) {
+    // n_threads pins to physical cores. Hyperthreads do not help a
+    // memory-bound matmul; they contend for the same memory bus.
+    let threads = physical_cores.max(1);
     match tier {
-        Tier::Tier0 => (4096, 512, cores.min(4)),
-        Tier::Tier1 => (8192, 1024, (cores / 2).max(4)),
-        Tier::Workstation => (32768, 2048, cores),
-        Tier::Server => (65536, 4096, cores),
+        Tier::Tier0 => (4096, 512, threads.min(4)),
+        Tier::Tier1 => (8192, 1024, threads),
+        Tier::Workstation => (32768, 2048, threads),
+        Tier::Server => (65536, 4096, threads),
     }
 }
 
@@ -210,6 +270,49 @@ mod tests {
         assert!(p.n_ctx >= 1024);
         assert!(p.n_threads >= 1);
         assert!(p.n_threads <= p.cpu_cores);
+        assert!(p.n_threads <= physical_cores());
+    }
+
+    #[test]
+    fn sysfs_topology_deduplicates_hyperthreads_and_skips_offline_cpus() {
+        let unique = format!(
+            "kiln-sysfs-topology-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::env::temp_dir().join(unique);
+        fs::create_dir(&root).unwrap();
+
+        // Simulate 4C/8T (i7-8650U): 8 logical CPUs across 4 physical core_ids.
+        for cpu in 0..8u32 {
+            let topo = root.join(format!("cpu{cpu}")).join("topology");
+            fs::create_dir_all(&topo).unwrap();
+            fs::write(topo.join("physical_package_id"), "0\n").unwrap();
+            fs::write(topo.join("core_id"), format!("{}\n", cpu % 4)).unwrap();
+        }
+        // Unrelated directory should be ignored.
+        fs::create_dir_all(root.join("cpufreq")).unwrap();
+        assert_eq!(parse_sysfs_physical_cores(&root), Some(4));
+
+        // Simulate 2nd socket with same core_ids -> 6 physical cores total.
+        for cpu in 8..10u32 {
+            let topo = root.join(format!("cpu{cpu}")).join("topology");
+            fs::create_dir_all(&topo).unwrap();
+            fs::write(topo.join("physical_package_id"), "1\n").unwrap();
+            fs::write(topo.join("core_id"), format!("{}\n", cpu - 8)).unwrap();
+        }
+        assert_eq!(parse_sysfs_physical_cores(&root), Some(6));
+
+        // Taking both hyperthreads of socket 1 offline reduces physical cores to 4.
+        for cpu in 8..10u32 {
+            fs::write(root.join(format!("cpu{cpu}")).join("online"), "0\n").unwrap();
+        }
+        assert_eq!(parse_sysfs_physical_cores(&root), Some(4));
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -240,6 +343,8 @@ mod tests {
         assert_eq!(ctx, 4096);
         assert_eq!(batch, 512);
         assert_eq!(threads, 4);
+        let (_, _, vm_threads) = params_for(Tier::Tier0, 2);
+        assert_eq!(vm_threads, 2);
     }
 
     #[test]

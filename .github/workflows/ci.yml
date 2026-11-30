@@ -772,7 +772,7 @@ jobs:
           dense = json.loads((root / "phase35-dense.json").read_text())
           spec = json.loads((root / "phase35-spec.json").read_text())
           kv = json.loads((root / "phase35-kv.json").read_text())
-          assert dense["sampling_path"] == "rust_logits_greedy"
+          assert dense["sampling_path"] == "native_greedy"
           assert dense["process_io"]["source"] == "linux_proc_self_io"
           assert dense["process_io"]["measured_inference"]["kernel_storage_read_bytes_delta"] is not None
           assert dense["requested_microbatch"] == 64
