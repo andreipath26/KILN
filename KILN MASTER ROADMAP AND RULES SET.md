@@ -119,7 +119,7 @@ Planned optimizations to test separately:
 - LUT single-row matmul: 0.04×; LUT 8-row matmul: 0.34×. Recorded conclusion: this LUT approach does not work on Skylake; do not retry without a fundamentally different design.
 - Synthetic pipeline (4×1024): load ~69,000 ns; select ~5,500 ns; schedule ~2,500 ns; execute ~13,400 ns; total ~91,000 ns. Output was deterministic at 65060 across 13 runs.
 - Edge0 prerouter A/B was recorded as 20.4 versus 19.9 tok/s with/without prerouter. This result applies only to that experiment.
-- Phase 5 targets recorded earlier include predictor feasibility ≥80% at k=2, cache hit ≥85%, peak RAM below 15 GB, and Qwen3-30B-A3B at ≥3 tok/s. These remain targets until reproduced on defined hardware/workload. They are distinct from the top-level 70B-class ≥4 tok/s mission.
+- Phase 5 targets recorded earlier include predictor feasibility ≥80% at k=2, cache hit ≥85%, and Qwen3-30B-A3B at ≥3 tok/s. For the current VM, use <7 GiB process RSS on the 7.8-GiB host and record swap separately. These remain targets until reproduced on the active VM/workload. They are distinct from the top-level 70B-class ≥4 tok/s mission.
 
 ## 5. Phase 3.5 — Dense path protocol and exit gate
 
@@ -230,7 +230,7 @@ Use a cost-aware scheduler considering confidence, expert size, storage/RAM late
 
 ### Gate 5C — Asynchronous I/O and overlap
 
-Investigate asynchronous I/O, queueing, batching, block alignment and platform mechanisms on every relevant target. Keep a platform-neutral `kiln-io` contract; Linux io_uring/SQPOLL is one implementation to compare with buffered I/O and the target platform's native options. Benchmark syscall/API overhead, throughput, latency tails, CPU use, queue depth, transfer cost, memory contention and overlap. Tier 0 CPU-only measurements remain mandatory, while accelerator-tier tests must include transfer/queue costs and must not assume GPU-serving mechanisms help.
+Investigate asynchronous I/O, queueing, batching, block alignment and platform mechanisms on every relevant target. Keep a platform-neutral `kiln-io` contract; Linux io_uring/SQPOLL is one implementation to compare with buffered I/O and the target platform's native options. Benchmark syscall/API overhead, throughput, latency tails, CPU use, queue depth, transfer cost, memory contention and overlap. The available VM's CPU-only measurements are the current gate; accelerator-tier tests must include transfer/queue costs and must not assume GPU-serving mechanisms help.
 
 Research block-aligned expert/token sorting: grouping expert requests and aligning block reads may reduce I/O overhead. Treat as a falsifiable hypothesis and measure on the actual model/storage layout.
 
@@ -960,3 +960,13 @@ Previously recorded 100x Engineer and PentAGI entries remain authoritative where
 - [ ] **P2 — https://github.com/thtbee/nectarlink:** Evaluate optional downstream authenticated local-device inference clients and transport interoperability. Keep networking/client integration outside core inference optimizations; no mandatory dependency or public exposure.
 
 Research candidates only, not implemented features or mandatory dependencies. Audit upstream source, revision, component licenses and dependencies before adoption; independently reproduce claimed performance and compare existing/native alternatives. Record adoption/rejection decisions, resource costs, negative tests and source-bound evidence under existing 100x Engineer gates. Treat external inputs as untrusted; preserve explicit authorization, privacy, provenance and existing acceptance gates. For NectarLink verify GPL/MPL/protocol-specific licensing and interoperability boundaries. Do not weaken project scope or existing deployment gates.
+
+
+### 2026-11-30 — VM-first acceptance profile
+
+- The user has no access to the Dell Latitude 7490. The 2-vCPU cloud Linux VM (Xeon @ 2.30 GHz, AVX2/FMA/F16C, 7.8 GiB RAM, 8 GiB swap, virtualized block storage) is now the active qualification host. Pin its allocation, guest OS/kernel, cgroup limits, CPU features and storage per run.
+- Retain Dell measurements and targets as deferred history; no Dell-specific result is inferred from VM performance. VM results qualify only the recorded VM profile.
+- Phase 3.5 VM dense gate: exact greedy output parity and ≥96% of matched raw llama.cpp median decode throughput across at least five warmed paired trials; record prompt processing, spread and sustained behavior. The supplied short-prompt 3-run numbers are provisional pending apples-to-apples rerun.
+- Phase 5 VM pilot retains ≥3 tok/s and ≥85% cache hit; use <7 GiB process RSS on 7.8 GiB RAM and report swap separately. Measure real end-to-end inference after the PR #130 native prefetch/cache bridge, including virtualized storage traffic, correctness and quality. Do not silently relax a failed target.
+- Phase 6, if shipped as supported, uses the same VM with the existing ≥6 tok/s and ≤1 percentage-point quality-drop targets. Release qualification means a clean/reprovisioned install on the VM's actual guest OS; do not claim Kali or other-host support without separate tests.
+- This changes the active test host and host-specific memory ceiling. It does not claim bare-metal laptop performance or close the separate 70B-class mission target.
