@@ -1,7 +1,7 @@
 # KILN MASTER ROADMAP AND RULES SET
 
-**Version:** 10.0 — dashboard assesses the host and auto-starts a suitable local model; desktop release smoke configured; real Kali and Tier 0 acceptance pending
-**Last updated:** 2026-11-28
+**Version:** 11.0 — VM-first qualification; desktop release smoke configured; VM acceptance and release qualification pending
+**Last updated:** 2026-11-30
 **Status:** Active master roadmap  
 **Repository:** https://github.com/andreipath26/KILN  
 **Runtime fork:** https://github.com/andreipath26/kiln-llama
@@ -12,7 +12,9 @@
 
 KILN is a local inference runtime intended to run models larger than the machine's physical memory by coordinating compute and a unified memory hierarchy. It is not a monolithic inference engine and is not limited to one hardware tier.
 
-**Primary acceptance platform:** Dell Latitude 7490, Intel i7-8650U, 16 GB RAM, no discrete GPU, NVMe storage advertised at approximately 2 GB/s sequential throughput.
+**Current qualification profile (effective 2026-11-30):** the available test host is a 2-vCPU cloud Linux VM (Intel Xeon @ 2.30 GHz; AVX2, FMA, F16C; 7.8 GiB RAM; 8.0 GiB swap; virtualized block storage). Pin the VM allocation/provider, guest OS/kernel, cgroup limits, CPU features, storage device, and cache state in every evidence bundle because cloud placement and storage performance can vary. This profile is the active qualification target until a different machine is available. Results qualify only this VM profile, not physical laptops or other VM shapes.
+
+**Deferred reference target:** available 2-vCPU VM (i7-8650U, 16 GiB RAM, local NVMe) is unavailable. Its earlier thresholds and results remain historical/future comparison goals; they are not prerequisites for a VM-qualified release and must not be reported as passed by VM measurements.
 
 **Core mission target:** run a 70B-class mixture-of-experts (MoE) model with approximately 4B active parameters at **at least 4 tokens/s**, while keeping WikiText-2 accuracy within 1% of the FP16 reference under a pinned, reproducible evaluation protocol.
 
@@ -20,7 +22,7 @@ The 70B/4B target is a mission hypothesis and acceptance goal, not proof that ac
 
 **Product thesis:** “KILN runs models larger than your machine’s memory, at usable speed, on the hardware you already own.”
 
-The Latitude 7490 is the minimum acceptance platform, not the product's mission boundary. Keep a common runtime contract and allow hardware-aware policies and kernels for laptops, iGPU/dGPU/NPU systems, servers, and other tiers.
+The VM profile is the current acceptance host, not the product's hardware boundary. Keep the common runtime contract and qualify other VM shapes and physical hardware separately when available.
 
 ## 2. Non-negotiable principles and engineering rules
 
@@ -80,15 +82,15 @@ The latest supplied project state records these statuses. Reconfirm against Git,
 | 1.5 | Foundation follow-up | Complete | Preserve tests and history. |
 | 2.0–2.3 | llama.cpp fork/wiring and integration | Complete in supplied status | Keep fork/submodule revision pinned; verify Git state. |
 | 3 | Runtime dispatcher | Complete | Protect dispatcher hot path. |
-| 3.5 | Dense-path speed run | **In progress / next execution phase** | Controlled baseline, profiling, prompt cache, speculation, thread and batch settings. |
+| 3.5 | Dense-path speed run | **In progress — VM qualification** | Matched current-head baseline, profiling, prompt cache, speculation, thread/batch settings and sustained VM measurements. |
 | 4 | Ternary weights / TQ1.0 path | Complete in supplied status | Verify effective storage and runtime representation. |
 | 4.5 | Sanity and quality guarantees | Complete in supplied status | Keep quality checks for lossy representations. |
-| 5 | MoE expert streaming across heterogeneous compute and tiered memory | **Core mission phase; Dell feasibility and end-to-end gates pending** | Sidecar/cache/predictor/I/O components and the experimental native selected-expert llama.cpp graph path are present. Split-shard inventory now binds filesystem identity across parsing and streaming. Keep the Rust `cpu_moe_streamed` operation backend distinct. CPU-only Tier 0 is the minimum acceptance slice; Qwen3-30B-A3B speed, RSS, storage traffic and quality remain unmeasured on the Dell. |
-| 6 | Diffusion | **Software implementation complete; integration CI and Tier 0 acceptance pending** | `kiln diffuse`, paired CLAD/confidence decoding, fixed factual suite and evidence capture are implemented. KILN is pinned to the merged attention-export fork commit; pinned-head CI is running. Dell LLaDA-8B ≥6 tok/s and same-model factual quality remain unmeasured. |
+| 5 | MoE expert streaming across heterogeneous compute and tiered memory | **Core mission phase; VM end-to-end gates pending** | Sidecar/cache/predictor/I/O components and the experimental native selected-expert graph path are present. The VM is the current CPU-only acceptance profile; Qwen3-30B-A3B speed, RAM, storage traffic and quality must be measured there. |
+| 6 | Diffusion | **Software implementation complete; VM acceptance pending** | `kiln diffuse`, paired CLAD/confidence decoding, fixed factual suite and evidence capture are implemented. VM LLaDA-8B speed and same-model factual quality remain unmeasured. |
 | 7 | Hardware abstraction | Future / not started | Preserve common runtime contract and hardware-specific options. |
-| 8 | Productization | **In progress — local desktop preview and Debian packaging implemented** | Hosted CI installs the built `.deb`, launches its desktop entry, checks the KILN window/API lifecycle, and closes it cleanly. Real Kali desktop validation, supported-platform/release qualification, and target-tier performance/quality evidence remain open. |
+| 8 | Productization | **In progress — local desktop preview and Debian packaging implemented** | Hosted CI installs the built `.deb`, launches its desktop entry, checks the KILN window/API lifecycle, and closes it cleanly. Clean/reprovisioned VM release qualification on the VM's actual guest OS, and VM performance/quality evidence remain open. Do not claim Kali or other distro support unless separately tested. |
 
-Phase 5 remains the central mission. Current execution is the explicitly authorized Phase 6 diffusion implementation while Phase 5 hardware acceptance remains open; this does not close Phase 3.5 or Phase 5. Resume their pending baselines and gates when the required target hardware is available.
+Phase 5 remains the central mission. The available VM now replaces the unavailable Dell as the active execution and acceptance host. Phase 3.5, Phase 5, and (if shipped as supported) Phase 6 must be measured on that VM; no result implies bare-metal or cross-VM qualification.
 
 ### Phase 3.5 recorded baseline and target
 
@@ -100,7 +102,7 @@ The repository README records a Tier 0 Qwen2.5-1.5B Q4_K comparison on the Dell 
 | Prompt cache | 30/31 tokens | none |
 | Warm total wall clock | 464 ms | 850 ms |
 
-The original dense-path target was to meet or exceed a comparable Ollama baseline, previously expressed as 27 tok/s versus 26.86 tok/s. These are historical figures, not proof of current-head performance. Reproduce under a pinned protocol before using as current results.
+The historical Dell target was about 27 tok/s against a 26.86 tok/s Ollama result. Dell throughput is deferred and is not the VM release gate. For the active VM gate, compare the current KILN dense path with pinned raw `llama.cpp` on the same VM, model, prompt length, threads, batch settings and cache condition; require exact greedy output parity and at least 96% of the raw baseline's median decode throughput over five or more warmed runs, with spread and sustained behavior recorded. The 96% threshold is a VM harness-parity gate, not a claim of laptop performance or user-facing quality.
 
 Planned optimizations to test separately:
 1. Append to prompt/cache state rather than resetting and re-prefilling the ChatML wrapper each turn.
@@ -245,7 +247,7 @@ The current Phase 6 implementation target is a native KILN masked-diffusion path
 - The llama.cpp fork exports an opt-in query-major attention map averaged over heads and LLaDA's final four layers. Ordinary inference leaves the export disabled.
 - KILN formats prompts with the model's GGUF chat template, evaluates a full non-causal masked sequence, and commits confidence-qualified clusters after CLAD attention-conflict filtering. Unsupported models and incomplete masks fail closed.
 - The fixed suite is `benchmarks/phase6/factual.jsonl`; `scripts/run_phase6_clad_suite.py` runs it in one loaded model session per repetition and records per-prompt output/rate, model and suite hashes, machine provenance and peak RSS. The paired KILN `confidence` decoder supplies a same-model greedy, blockwise top-confidence baseline; a reference file binds its answer rows to the same checkpoint hash.
-- **Tier 0 acceptance target:** at least 6 generated tokens/s on the Dell Latitude 7490 using a pinned LLaDA-8B-Instruct GGUF and fixed factual suite. Record median and spread over repeated runs, excluding model load from the decode interval while retaining whole-process peak RSS.
+- **VM acceptance target:** at least 6 generated tokens/s on the Dell Latitude 7490 using a pinned LLaDA-8B-Instruct GGUF and fixed factual suite. Record median and spread over repeated runs, excluding model load from the decode interval while retaining whole-process peak RSS.
 - The operational quality comparison is factual exact/accepted-answer accuracy on identical prompt IDs against the pinned same-model confidence decoder (CLAD filtering disabled); require no more than a one percentage-point drop and manually review misses. Exact-match scoring is a screening metric, not a semantic judge.
 - Code presence, fork CI, or non-Dell performance does not satisfy Phase 6. Do not claim acceptance until the pinned model, Tier 0 machine, complete suite, throughput and quality evidence are recorded.
 
@@ -362,7 +364,7 @@ A “not beneficial” result is useful and must remain recorded with tested con
 | OS-09 | P0 | Portable CPU feature dispatch, scalar fallback, one binary per platform (no required per-host build), Linux/Kali acceptance, assess ARM/NEON and other tiers without delaying Tier 0. Keep Ollama API and local-by-default contract. | OPEN |
 | OS-10 | P0 | Security and supply chain: no unauthenticated external bind; localhost default, authenticated gateway when exposed; no blind remote scripts or privileged installs; pin and verify source/model/binary hashes, signed provenance (same-release checksums alone insufficient), inspect model graft, GGUF parser, native allocations and checkpoint permissions; sanitizer/fuzz and malformed-input tests; retain upstream notices. | OPEN |
 | OS-11 | P0 | Reproduce benchmarks and correctness; implement one-command evidence capture with pinned commits, compiler/flags, CPU features, model/tokenizer hashes, settings, raw outputs and failure statuses; run upstream and KILN regression suites and full native build. Use same model, prompt, sampling, context, threads, and warm/cold conditions; separate microbench, single-stream and aggregate server measurements. | OPEN |
-| OS-12 | P0 | Tier 0 qualification and integration decision: compare baseline, individual optimizations and combinations; reject regressions, keep fallback, record actual gains, update phase ledger only on measured gates. | OPEN |
+| OS-12 | P0 | VM qualification and integration decision: compare baseline, individual optimizations and combinations; reject regressions, keep fallback, record actual gains, update phase ledger only on measured gates. | OPEN |
 
 **Source inventory / patch mapping:** kernels/ptq1-avx2.inc, ptq1-common.h, ptq1-fast.inc, ptq1-panel.inc, ptq1-vbmi.inc, ptq1-drop.h, attn-fast.inc, kvq.h, x1-q4k.inc (nine files); patches/0001 ternary fast path/rowsplit; 0002 decode-state fusions; 0003 speculation; 0004 multistream; 0005 adaptive speculation; 0006 tool-turn checkpoints; 0007 resume; 0008 attention; 0009 KV types; 0010 multi-resume. Inspect all before porting, avoid wholesale cherry-pick. Relevant KILN seams: crates/kiln-core/src/backends/cpu_ternary.rs, dispatch.rs, kv_cache.rs; crates/kiln-runtime/src/runtime_dispatch.rs, backends/moe_streamed.rs, backends/llama_cpp.rs, speculative.rs, loader.rs; vendor/llama.cpp (kiln-llama). Keep Rust orchestration and native hot paths separate.
 
