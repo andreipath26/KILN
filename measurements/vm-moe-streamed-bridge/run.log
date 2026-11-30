@@ -1,0 +1,165 @@
+{
+  "bytes_read_async": 9306112,
+  "environment": {
+    "architecture": "x86_64",
+    "logical_cpus": 2,
+    "os": "linux"
+  },
+  "expert_cache_hits": 2272,
+  "expert_cache_mb": 2048,
+  "expert_cache_misses": 0,
+  "lazy_moe_experts": true,
+  "load_ms": 2379.6154349999997,
+  "max_new_tokens": 2,
+  "measured_runs": 1,
+  "model": "./models/Qwen3-30B-A3B-Q4_K_M.gguf",
+  "model_path_canonical": "/home/antigravity/andreipath26/KILN/models/Qwen3-30B-A3B-Q4_K_M.gguf",
+  "model_size_bytes": 18556685824,
+  "process_io": {
+    "limitations": "Kernel process read_bytes counts attributed actual storage reads, including mmap-fault reads but not global device I/O and possibly affected by OS caching and other users. rchar includes cached syscalls; neither equals isolated cold SSD traffic. Measured inference includes warmups and reset overhead.",
+    "measured_inference": {
+      "kernel_storage_read_bytes_delta": 5329883136,
+      "read_syscall_bytes_delta": 3303
+    },
+    "model_load": {
+      "kernel_storage_read_bytes_delta": 564858880,
+      "read_syscall_bytes_delta": 5981724
+    },
+    "source": "linux_proc_self_io"
+  },
+  "process_memory": {
+    "after_benchmark": {
+      "peak_rss_to_date": 3854448,
+      "rss": 3854448
+    },
+    "after_load": {
+      "peak_rss_to_date": 1246708,
+      "rss": 1246708
+    },
+    "before_load": {
+      "peak_rss_to_date": 6936,
+      "rss": 6936
+    },
+    "note": "Process RSS and lifetime peak from /proc/self/status. Linux only. Peak is monotonic, not reset per run, and excludes independently cached filesystem pages and other machine processes.",
+    "source": "linux_proc_self_status",
+    "unit": "KiB"
+  },
+  "profile": {
+    "n_batch": 512,
+    "n_ctx": 4096,
+    "n_threads": 2,
+    "n_ubatch": 512,
+    "tier": "Tier0"
+  },
+  "prompt": "The meaning of life is",
+  "requested_batch": 512,
+  "requested_microbatch": 512,
+  "requested_threads": 2,
+  "runs": [
+    {
+      "decode_forward_ms": 92168.336576,
+      "decode_forward_steps": 1,
+      "decode_forward_tokens_per_second": 0.010849713005023388,
+      "decode_ms": 92168.352283,
+      "decode_tokens_per_second": 0.02169942231210843,
+      "eos_encountered": false,
+      "generated_tokens": 2,
+      "prefill_ms": 408202.995493,
+      "process_peak_rss_kib_to_date": 3854448,
+      "process_read_syscall_bytes_delta": 120,
+      "process_rss_kib_after_run": 3854448,
+      "process_storage_read_bytes_delta": 5329883136,
+      "process_storage_read_mib_per_generated_token": 2541.486328125,
+      "prompt_tokens": 5,
+      "response_tokens_per_second_including_prefill": 0.003997031422541274,
+      "sampling_ms": 0.000129,
+      "sampling_path": "native_greedy",
+      "token_conversion_ms": 0.014122,
+      "token_fingerprint_fnv1a64": "8bc03046c1443860",
+      "token_ids_sha256_le_i32": "a7a285c13863cc36ccd824c49b650849b90cd8abfef4fa34436f6df5d0604569",
+      "tokenization_ms": 0.121895
+    }
+  ],
+  "sampling_path": "native_greedy",
+  "stall_ms": 0.0,
+  "statistics": {
+    "decode_forward_ms": {
+      "max": 92168.336576,
+      "mean": 92168.336576,
+      "median": 92168.336576,
+      "min": 92168.336576,
+      "stddev_population": 0.0
+    },
+    "decode_forward_tokens_per_second": {
+      "max": 0.010849713005023388,
+      "mean": 0.010849713005023388,
+      "median": 0.010849713005023388,
+      "min": 0.010849713005023388,
+      "stddev_population": 0.0
+    },
+    "decode_ms": {
+      "max": 92168.352283,
+      "mean": 92168.352283,
+      "median": 92168.352283,
+      "min": 92168.352283,
+      "stddev_population": 0.0
+    },
+    "decode_tokens_per_second": {
+      "max": 0.02169942231210843,
+      "mean": 0.02169942231210843,
+      "median": 0.02169942231210843,
+      "min": 0.02169942231210843,
+      "stddev_population": 0.0
+    },
+    "generated_tokens": {
+      "max": 2.0,
+      "mean": 2.0,
+      "median": 2.0,
+      "min": 2.0,
+      "stddev_population": 0.0
+    },
+    "prefill_ms": {
+      "max": 408202.995493,
+      "mean": 408202.995493,
+      "median": 408202.995493,
+      "min": 408202.995493,
+      "stddev_population": 0.0
+    },
+    "process_storage_read_mib_per_generated_token": {
+      "max": 2541.486328125,
+      "mean": 2541.486328125,
+      "median": 2541.486328125,
+      "min": 2541.486328125,
+      "stddev_population": 0.0
+    },
+    "prompt_tokens": {
+      "max": 5.0,
+      "mean": 5.0,
+      "median": 5.0,
+      "min": 5.0,
+      "stddev_population": 0.0
+    },
+    "response_tokens_per_second_including_prefill": {
+      "max": 0.003997031422541274,
+      "mean": 0.003997031422541274,
+      "median": 0.003997031422541274,
+      "min": 0.003997031422541274,
+      "stddev_population": 0.0
+    },
+    "sampling_ms": {
+      "max": 0.000129,
+      "mean": 0.000129,
+      "median": 0.000129,
+      "min": 0.000129,
+      "stddev_population": 0.0
+    },
+    "token_conversion_ms": {
+      "max": 0.014122,
+      "mean": 0.014122,
+      "median": 0.014122,
+      "min": 0.014122,
+      "stddev_population": 0.0
+    }
+  },
+  "warmup_runs": 0
+}
