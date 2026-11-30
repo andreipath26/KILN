@@ -10,14 +10,13 @@ use tokio::net::TcpStream;
 
 use kiln_core::{LinuxMonitor, PerformanceMonitor};
 use kiln_core::pipeline::{run_once as pipeline_run_once, Loader};
-use kiln_core::chat::{ChatSession, Sampler, SamplingStrategy};
 use kiln_core::transformer_config::TransformerConfig;
-use kiln_core::transformer::Transformer;
 use kiln_core::transformer_weights::TransformerWeights;
 use kiln_models::tokenizer::BpeTokenizer;
 use kiln_models::gguf::GgufFile;
 use kiln_api::serve;
 use sha2::{Digest, Sha256};
+use kiln_runtime::RuntimeResult;
 
 mod llama_forward;
 mod model_library;
@@ -134,7 +133,7 @@ async fn run_dashboard(port: u16, no_open: bool) -> Result<(), String> {
     }
 
     println!("Starting KILN local runtime…");
-    let mut server = tokio::spawn(async move { serve("127.0.0.1", port).await });
+    let server = tokio::spawn(async move { serve("127.0.0.1", port).await });
     let mut ready = false;
     let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     while tokio::time::Instant::now() < startup_deadline {
@@ -984,7 +983,7 @@ async fn main() {
         }
         Commands::Chat { model, seed, max_tokens, strategy, lazy_moe_experts } => {
             use kiln_core::chat::{Sampler, SamplingStrategy};
-            use kiln_runtime::{RuntimeDispatcher, RuntimeOp, RuntimeResult, LlamaCppBackend};
+            use kiln_runtime::{RuntimeDispatcher, RuntimeOp, LlamaCppBackend};
 
             let path = std::path::PathBuf::from(&model);
             let prof = kiln_runtime::SystemProfile::load_or_probe();
@@ -1156,7 +1155,7 @@ async fn main() {
                 Ok(path) => path.display().to_string(),
                 Err(error) => { eprintln!("doctor: {error}"); std::process::exit(2); }
             };
-            use kiln_runtime::{RuntimeDispatcher, RuntimeOp, RuntimeResult, LlamaCppBackend};
+            use kiln_runtime::{RuntimeDispatcher, RuntimeOp, LlamaCppBackend};
             use kiln_runtime::run_canaries;
 
             let path = std::path::PathBuf::from(&model);
@@ -2576,6 +2575,7 @@ fn bench_once(
     }))
 }
 
+#[allow(dead_code)]
 fn not_implemented(cmd: &str, arg: &str) -> ! {
     if arg.is_empty() {
         eprintln!("kiln {}: not yet implemented in Phase 0B", cmd);

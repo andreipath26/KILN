@@ -618,7 +618,10 @@ impl LlamaContext {
     }
 
     /// Set expert prefetch callback for native MoE integration.
-    pub fn set_prefetch_callback(
+    ///
+    /// # Safety
+    /// `user_data` must be valid or null and satisfy thread-safety of the underlying callback.
+    pub unsafe fn set_prefetch_callback(
         &mut self,
         cb: Option<LlamaExpertPrefetchCb>,
         user_data: *mut c_void,
@@ -1036,7 +1039,7 @@ mod tests {
             context_capacity: 16,
             context_id: 0,
         };
-        ctx.set_prefetch_callback(None, std::ptr::null_mut());
+        unsafe { ctx.set_prefetch_callback(None, std::ptr::null_mut()); }
         assert!(ctx.prefetch_experts(0, &[0, 1]).is_err());
         ctx.set_cache_stats(10, 5, 2048);
         assert_eq!(ctx.get_cache_stats(), (0, 0, 0));

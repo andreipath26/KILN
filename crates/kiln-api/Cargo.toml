@@ -14,7 +14,6 @@ tokio-stream.workspace = true
 tracing.workspace = true
 kiln-hal = { path = "../kiln-hal" }
 kiln-models = { path = "../kiln-models" }
-kiln-core = { path = "../kiln-core" }
 kiln-runtime = { path = "../kiln-runtime" }
 
 [dev-dependencies]

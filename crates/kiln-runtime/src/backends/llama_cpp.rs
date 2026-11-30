@@ -72,7 +72,7 @@ impl LlamaCppBackend {
         self.bridge.coordinator = Some(coordinator);
         if let Some(ref mut ctx) = self.ctx {
             let user_data = self.bridge.as_mut() as *mut CoordinatorBridge as *mut c_void;
-            ctx.set_prefetch_callback(Some(prefetch_bridge_callback), user_data);
+            unsafe { ctx.set_prefetch_callback(Some(prefetch_bridge_callback), user_data); }
         }
     }
 
@@ -301,7 +301,7 @@ impl RuntimeBackend for LlamaCppBackend {
                 )?;
                 if *lazy_moe_experts {
                     let user_data = self.bridge.as_mut() as *mut CoordinatorBridge as *mut c_void;
-                    ctx.set_prefetch_callback(Some(prefetch_bridge_callback), user_data);
+                    unsafe { ctx.set_prefetch_callback(Some(prefetch_bridge_callback), user_data); }
                 }
                 self.ctx = Some(ctx);
                 Ok(RuntimeResult::Unit)

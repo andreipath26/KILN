@@ -8,6 +8,7 @@ use std::time::Instant;
 
 const TIER0_CONTEXT_TOKENS: usize = 512;
 
+#[allow(dead_code)]
 pub fn run(
     model: &str,
     prompt: &str,
@@ -414,8 +415,8 @@ mod tests {
     #[test]
     fn attention_conflict_prefers_the_larger_contiguous_cluster() {
         let mut attention = vec![0.0; 8 * 8];
-        attention[0 * 8 + 4] = 0.8;
-        attention[4 * 8 + 0] = 0.8;
+        attention[4] = 0.8;
+        attention[4 * 8] = 0.8;
         let selected = filter_clad_candidates(&[0, 1, 4], &attention, 8, 0, 8);
         assert_eq!(selected, vec![0, 1]);
     }

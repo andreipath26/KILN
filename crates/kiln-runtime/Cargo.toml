@@ -14,7 +14,6 @@ dynamic-llama = ["dep:libloading"]
 cc = "1"
 
 [dependencies]
-kiln-core = { path = "../kiln-core" }
 kiln-io = { path = "../kiln-io" }
 kiln-mem = { path = "../kiln-mem" }
 libloading = { version = "0.9.1", optional = true }
@@ -25,3 +24,4 @@ crate-type = ["rlib"]
 
 [dev-dependencies]
 kiln-models = { path = "../kiln-models" }
+kiln-core = { path = "../kiln-core" }

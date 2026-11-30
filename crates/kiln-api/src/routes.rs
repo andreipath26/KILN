@@ -190,7 +190,7 @@ fn infer_with_chunks(
 }
 
 /// POST /api/generate. Streaming emits newline-delimited JSON chunks.
-pub async fn generate(
+pub(crate) async fn generate(
     State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
 ) -> Result<Response, ErrorResponse> {
@@ -247,7 +247,7 @@ pub async fn generate(
 
 /// POST /api/chat. Messages are rendered as explicit role-prefixed text because
 /// model-specific chat-template application is not exposed by the current shim.
-pub async fn chat(
+pub(crate) async fn chat(
     State(state): State<ApiState>,
     Json(request): Json<ChatRequest>,
 ) -> Result<Response, ErrorResponse> {
@@ -316,7 +316,7 @@ pub async fn chat(
 }
 
 /// GET /api/tags. The configured model is reported when one is loaded.
-pub async fn tags(State(state): State<ApiState>) -> Json<TagsResponse> {
+pub(crate) async fn tags(State(state): State<ApiState>) -> Json<TagsResponse> {
     let models = match state.runtime.lock() {
         Ok(runtime) => runtime.as_ref().map(|session| {
             let size = std::fs::metadata(&session.model_path).map(|metadata| metadata.len()).unwrap_or(0);
@@ -333,7 +333,7 @@ pub async fn tags(State(state): State<ApiState>) -> Json<TagsResponse> {
 }
 
 /// GET /api/version.
-pub async fn version() -> Json<VersionResponse> {
+pub(crate) async fn version() -> Json<VersionResponse> {
     Json(VersionResponse {
         version: env!("CARGO_PKG_VERSION").to_string(),
     })
@@ -359,7 +359,7 @@ fn native_stream_candidate(path: &std::path::Path) -> bool {
 }
 
 /// GET /api/ui/models. Return structurally valid local GGUF candidates.
-pub async fn ui_models(State(state): State<ApiState>) -> Result<Json<Value>, ErrorResponse> {
+pub(crate) async fn ui_models(State(state): State<ApiState>) -> Result<Json<Value>, ErrorResponse> {
     let active_path = state.runtime.lock().ok().and_then(|runtime| runtime.as_ref().and_then(|session| {
         std::fs::canonicalize(&session.model_path).ok()
     }));
@@ -485,7 +485,7 @@ pub async fn ui_models(State(state): State<ApiState>) -> Result<Json<Value>, Err
 }
 
 /// GET /api/ui/models/search?q=...&limit=...
-pub async fn ui_model_search(
+pub(crate) async fn ui_model_search(
     Query(query): Query<ModelSearchQuery>,
 ) -> Result<Json<Value>, ErrorResponse> {
     let q = query.q.trim().to_string();
@@ -499,7 +499,7 @@ pub async fn ui_model_search(
 
 /// POST /api/ui/models/pull. Downloads a selected public artifact and only
 /// installs it after digest verification and GGUF parsing.
-pub async fn ui_model_pull(
+pub(crate) async fn ui_model_pull(
     State(state): State<ApiState>,
     Json(request): Json<ModelPullRequest>,
 ) -> Result<Response, ErrorResponse> {
@@ -545,7 +545,7 @@ pub async fn ui_model_pull(
 
 /// POST /api/ui/models/activate. Accept only a path present in the local model
 /// inventory; the active session is restored if loading the selection fails.
-pub async fn ui_model_activate(
+pub(crate) async fn ui_model_activate(
     State(state): State<ApiState>,
     Json(request): Json<ActivateModelRequest>,
 ) -> Result<Json<Value>, ErrorResponse> {
@@ -584,7 +584,7 @@ pub async fn ui_model_activate(
 /// GET /api/ui/capabilities. This describes the controls and runtime facts
 /// that the current API can actually report; future roadmap capabilities are
 /// marked explicitly instead of being presented as active settings.
-pub async fn ui_capabilities(State(state): State<ApiState>) -> Json<Value> {
+pub(crate) async fn ui_capabilities(State(state): State<ApiState>) -> Json<Value> {
     let profile = kiln_runtime::SystemProfile::load_or_probe();
     let memory = crate::runtime::memory_headroom_bytes();
     let active_model = state.runtime.lock().ok().and_then(|runtime| {

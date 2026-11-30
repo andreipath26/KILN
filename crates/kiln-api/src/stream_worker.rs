@@ -179,6 +179,7 @@ impl StreamWorker {
 
     pub fn cache_mib(&self) -> u32 { self.cache_mib }
 
+    #[allow(dead_code)]
     pub fn infer(&mut self, prompt: &str, max_tokens: usize,
                  on_chunk: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
         self.infer_detailed(prompt, max_tokens, on_chunk).map_err(|e| e.to_string())

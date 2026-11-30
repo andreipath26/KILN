@@ -68,10 +68,7 @@ pub fn kiln_data_dir() -> Option<PathBuf> {
 }
 
 pub fn find_existing() -> Option<PathBuf> {
-    for p in search_paths() {
-        if p.exists() { return Some(p); }
-    }
-    None
+    search_paths().into_iter().find(|p| p.exists())
 }
 
 pub struct Library {
