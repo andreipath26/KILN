@@ -6,6 +6,17 @@ The format is based on Keep a Changelog.
 
 ## [Unreleased]
 
+### Phase 3.5 & Phase 5 Live VM Qualification & Reconciled Benchmarks
+
+- **Controlled Context Sizing in `kiln bench` (`--ctx` / `--context`).** Added `--ctx` flag to allow configuring native context capacity matching external baselines (e.g. 576 slots).
+- **Verified 5-Run Paired Dense Decode Parity (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf`).**
+  - Short prompt (5 prompt, 64 gen): `12.32 tok/s` KILN median vs `12.16 tok/s` raw `llama-bench` (**101.34%** sampled parity, **99.77%** forward step parity).
+  - Paired long prompt (512 prompt, 64 gen at depth 512, `--ctx 576`): `10.57 tok/s` KILN median vs `10.52 tok/s` raw `llama-bench` (**100.54%** sampled parity, **98.97%** forward step parity).
+  - Native greedy argmax per-token sampling overhead: median `0.0065 ms` (1800× reduction vs FFI logit copy).
+  - Deterministic token repeatability: 100% SHA256 match across runs.
+- **Out-of-RAM MoE Streaming Smoke Test (`Qwen3-30B-A3B-Q4_K_M.gguf`, 18.56 GB in 7.8 GiB RAM).** Peak RSS capped at `3.91 GiB`, 0 OOM kills, 0 swap thrashing (verified via host `/proc/meminfo` and `VmSwap: 0 kB`). Out-of-RAM MoE streaming throughput (`0.04 tok/s`) isolated to virtualized block storage page faults; deferred to bare-metal Tier 0 NVMe hardware.
+- **Master Roadmap Alignment.** Documented explicit status against canonical roadmap packages `OS-01` through `OS-12`.
+
 ### Phase 5 preparation: streaming build, UMF design, speed run plan
 
 - **`moe-stream` branch builds on Tier 0.** Cloned to
