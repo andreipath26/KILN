@@ -12,7 +12,7 @@ The intended topology includes CPU, integrated/discrete GPU, NPU, RAM, accelerat
 
 The repository contains a Rust workspace, a llama.cpp integration, GGUF discovery/loading, a TQ1_0 path, CLI and loopback API/UI, benchmark tools, and Phase 5 expert-sidecar/cache/I/O/byte-dispatch components. The README and roadmap describe the current status and its limitations.
 
-In particular, Phase 5 components are not yet wired into the stock llama.cpp MoE inference graph. A GGUF parser accepting a file does not prove that the runtime supports its model architecture. Backend discovery/buildability does not prove KILN dispatch coverage. Do not present a target, research result, synthetic trace, component test, or CI pass as end-to-end acceptance.
+In particular, PR #130 recently bridged io_uring prefetch and the byte-bounded cache into the experimental native MoE inference path. This is an implementation milestone, not proof of end-to-end performance. A GGUF parser accepting a file does not prove that the runtime supports its model architecture. Backend discovery/buildability does not prove KILN dispatch coverage. The active acceptance host is the documented 2-vCPU VM; results do not certify bare-metal hardware. Do not present a target, research result, synthetic trace, component test, or CI pass as end-to-end acceptance.
 
 ## Design constraints
 
