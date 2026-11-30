@@ -22,7 +22,7 @@ authors = ["Andrei Path"]
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-axum = "0.7"
+axum = "0.8.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "io-util"] }
 tracing = "0.1"
 tokio-stream = "0.1"

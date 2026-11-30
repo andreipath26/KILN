@@ -40,13 +40,17 @@ pub fn search_paths() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        out.push(PathBuf::from("/usr/lib").join(library_filename()));
-        out.push(PathBuf::from("/usr/local/lib").join(library_filename()));
-        if let Some(home) = std::env::var_os("HOME") {
-            out.push(PathBuf::from(home).join(".local/lib").join(library_filename()));
+        for name in ["libllama.so.1", library_filename()] {
+            out.push(PathBuf::from("/usr/lib").join(name));
+            out.push(PathBuf::from("/usr/local/lib").join(name));
+            if let Some(home) = std::env::var_os("HOME") {
+                out.push(PathBuf::from(home).join(".local/lib").join(name));
+            }
         }
     }
     if let Some(dir) = kiln_data_dir() {
+        #[cfg(target_os = "linux")]
+        out.push(dir.join("llama.cpp").join("libllama.so.1"));
         out.push(dir.join("llama.cpp").join(library_filename()));
     }
     out
@@ -103,5 +107,32 @@ impl Library {
                 msg: e.to_string(),
             })?;
         Ok(*sym)
+    }
+
+    /// Verify that the loaded shared library exports the required llama.cpp v1.0.0-compatible
+    /// C API symbols (and optionally query `llama_api_version` when present).
+    #[cfg(feature = "dynamic-llama")]
+    pub fn verify_llama_abi(&self) -> Result<Option<u32>, LoadError> {
+        const REQUIRED_SYMBOLS: &[&str] = &[
+            "llama_model_load_from_file",
+            "llama_init_from_model",
+            "llama_decode",
+            "llama_model_free",
+            "llama_free",
+            "llama_vocab_n_tokens",
+            "llama_get_memory",
+        ];
+        for name in REQUIRED_SYMBOLS {
+            unsafe {
+                self.symbol(name)?;
+            }
+        }
+        if let Ok(sym) = unsafe {
+            self.inner.get::<unsafe extern "C" fn() -> u32>(b"llama_api_version\0")
+        } {
+            let ver = unsafe { sym() };
+            return Ok(Some(ver));
+        }
+        Ok(None)
     }
 }

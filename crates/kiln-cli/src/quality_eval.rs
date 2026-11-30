@@ -100,7 +100,7 @@ pub fn run(
     for token in &tokens {
         digest.update(token.to_le_bytes());
     }
-    let token_sha256 = format!("{:x}", digest.finalize());
+    let token_sha256: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let mut total_nll = 0.0f64;
     let mut scored = 0usize;
     let mut windows = 0usize;

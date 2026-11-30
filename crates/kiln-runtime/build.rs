@@ -7,6 +7,15 @@
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=KILN_LLAMA_BUILD_DIR");
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let dynamic_only = std::env::var_os("CARGO_FEATURE_DYNAMIC_LLAMA").is_some()
+        && std::env::var_os("CARGO_FEATURE_LINKED_LLAMA").is_none();
+    if dynamic_only {
+        return;
+    }
+
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let llama_root = manifest_dir.parent().unwrap().parent().unwrap().join("vendor").join("llama.cpp");
     // A portable distribution MUST NOT accidentally pick up native-tuned

@@ -183,7 +183,7 @@ pub fn run(check_only: bool) -> Result<(), String> {
     if payload.len() as u64 != binary.size {
         return Err("downloaded binary length differs from GitHub release asset".into());
     }
-    let actual = format!("{:x}", Sha256::digest(&payload));
+    let actual: String = Sha256::digest(&payload).iter().map(|b| format!("{b:02x}")).collect();
     if actual != manifest.binary_sha256 {
         return Err("release binary SHA-256 does not match the manifest".into());
     }
