@@ -10,9 +10,9 @@
     "model": "/absolute/path/to/pinned-qwen3-30b-a3b.gguf",
     "tokens": 128,
     "runs": 5,
-    "threads": 4,
+    "threads": 2,
     "min_tps": 3.0,
-    "max_rss_gib": 15.0,
+    "max_rss_gib": 7.0,
     "reference_model": null,
     "corpus": null
   },
@@ -21,6 +21,6 @@
     "repeats": 3,
     "max_tokens": 32,
     "block_length": 32,
-    "threads": 4
+    "threads": 2
   }
 }
