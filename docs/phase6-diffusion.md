@@ -10,7 +10,7 @@
 
 The attention export is opt-in and graph-cache aware. It is disabled during ordinary inference and enabled by the KILN diffusion step. Models that do not expose the expected LLaDA attention map fail closed instead of silently switching to a different decoder.
 
-The initial reference configuration is 128 generated positions, four blocks of 32, 128 total denoising steps, greedy proposals, and 0.70 confidence threshold. These are starting settings from the CLAD LLaDA evaluation recipe, not tuned Tier 0 parameters. The current CLI caps the complete prompt-plus-generation sequence at 512 tokens and returns an error when the requested sequence does not fit. Use `--prompt-file` with JSONL records containing `id` and `prompt` to process a fixed suite after loading the model once; every result is emitted as a separate JSON line containing its `case_id`.
+The initial reference configuration is 128 generated positions, four blocks of 32, 128 total denoising steps, greedy proposals, and 0.70 confidence threshold. These are starting settings from the CLAD LLaDA evaluation recipe, not tuned VM parameters. The current CLI caps the complete prompt-plus-generation sequence at 512 tokens and returns an error when the requested sequence does not fit. Use `--prompt-file` with JSONL records containing `id` and `prompt` to process a fixed suite after loading the model once; every result is emitted as a separate JSON line containing its `case_id`.
 
 ## Acceptance protocol
 
@@ -27,4 +27,4 @@ The fixed suite is the implementation smoke/evidence capture set; any held-out f
 - Phase 6 work is proceeding under the user's explicit instruction while Phase 5 hardware acceptance remains open. This does not close Phase 3.5 or Phase 5, change their targets, or certify the 70B MoE mission.
 - `kiln diffuse` is the supported Phase 6 entry point. The autoregressive REST/UI path and other diffusion architectures are not silently redirected to CLAD.
 - CLAD's published results and the original Python implementation are reference material, not KILN performance or quality evidence.
-- The 6 tok/s result, factual accuracy comparison, model memory footprint, and sustained VM behavior remain open. Dell and other bare-metal performance remain untested and are not inferred from VM results.
+- The 6 tok/s result, factual accuracy comparison, model memory footprint, and sustained VM behavior remain open. bare-metal performance remains untested and are not inferred from VM results.
