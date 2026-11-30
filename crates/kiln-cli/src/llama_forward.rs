@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Adapter: LlamaContext -> kiln_core::chat::Forward.
 //! Phase 2.2. Lives in the CLI on purpose; kiln-runtime stays a pure
 //! llama.cpp wrapper. Trait mismatch handled here: Forward::forward

@@ -747,7 +747,7 @@ mod tests {
         let reader = CachedExpertBlobReader::open(
             &path, table, 8, ExpertCachePolicy::Adaptive
         ).unwrap();
-        let hot = ExpertKey {layer:0,expert_id:0};
+        let _hot = ExpertKey {layer:0,expert_id:0};
         let wrong = ExpertKey {layer:0,expert_id:1};
         assert_eq!(reader.read_expert_shared(0,0).unwrap().as_ref(), &data[..8]);
         let before = reader.cache_stats();

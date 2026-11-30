@@ -200,7 +200,7 @@ fn effective_ram_gb(meminfo: &str, cap: Option<u64>) -> Option<u32> {
     // Round up: a 512 MiB sandbox has a 1 GiB-class budget, not zero RAM.
     // This value is for safe tier classification, not current MemAvailable.
     let gib = 1024u64 * 1024 * 1024;
-    Some((bytes / gib + u64::from(bytes % gib != 0)).min(u32::MAX as u64) as u32)
+    Some((bytes / gib + u64::from(!bytes.is_multiple_of(gib))).min(u32::MAX as u64) as u32)
 }
 
 fn read_ram_gb() -> Option<u32> {

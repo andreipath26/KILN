@@ -15,6 +15,7 @@ pub(crate) struct RuntimeSession {
     pub streaming: bool,
     pub model_name: String,
     pub model_path: PathBuf,
+    #[allow(dead_code)]
     pub eos_token: i32,
 }
 

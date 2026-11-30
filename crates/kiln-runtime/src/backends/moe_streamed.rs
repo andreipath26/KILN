@@ -650,7 +650,7 @@ mod tests {
                 assert_eq!(predicted_hits, 1);
                 assert_eq!(authoritative_reads, 0);
                 assert_eq!(experts[0].0, key(0, 1));
-                let off = (0 * experts_per_layer + 1) as usize * slice_bytes as usize;
+                let off = slice_bytes as usize;
                 assert_eq!(experts[0].1.as_ref(), &blob[off..off + slice_bytes as usize]);
             }
             _ => panic!("expected MoEExpertBytes"),

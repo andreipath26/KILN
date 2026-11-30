@@ -40,7 +40,7 @@ fn bytes(client: &Client, url: &str, cap: u64) -> Result<Vec<u8>, String> {
     if url != API && !url.starts_with("https://github.com/andreipath26/KILN/releases/download/") {
         return Err("refusing an unexpected release download URL".into());
     }
-    let mut response = client.get(url).send().map_err(|e| format!("GitHub request failed: {e}"))?;
+    let response = client.get(url).send().map_err(|e| format!("GitHub request failed: {e}"))?;
     if !response.status().is_success() {
         return Err(format!("GitHub returned HTTP {} for update request", response.status()));
     }

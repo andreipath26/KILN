@@ -657,6 +657,7 @@ fn expert_io_report(
     }
 }
 
+#[allow(dead_code)]
 fn run_expert_io_indexed(
     file: &std::path::Path,
     index_file: &std::path::Path,
@@ -735,6 +736,7 @@ fn run_expert_io_indexed_with_advice(
 /// Replay real router-selected experts in their original order through bounded
 /// buffered file reads. Unlike synthetic sampling, this preserves repeated hot
 /// experts and cross-layer transitions. It does not run model inference.
+#[allow(dead_code)]
 fn run_expert_io_trace(
     file: &std::path::Path,
     index_file: &std::path::Path,
@@ -1173,7 +1175,7 @@ fn run_prefetch_replay(
     if top_k == 0 || max_pending == 0 || max_inflight_mib == 0 {
         return Err("top-k, max-pending and max-inflight-mib must be greater than zero".into());
     }
-    if (blob_file.is_some() != index_file.is_some()) {
+    if blob_file.is_some() != index_file.is_some() {
         return Err("--blob-file and --index-file must be supplied together".into());
     }
     let indexed_sizes: Option<HashMap<ExpertKey, u64>> = if let (Some(blob_path), Some(index_path)) = (blob_file, index_file) {
@@ -1360,7 +1362,7 @@ fn print_expert_io_human(report: &ExpertIoReport) {
     println!("  random seed:    {}", report.seed);
     println!("  page cache:     uncontrolled (eviction advice only; cannot verify cold reads)");
     for pattern in &report.patterns {
-        println!("");
+        println!();
         println!("  {} access", pattern.access_pattern);
         println!("    throughput:   {:.2} MiB/s", pattern.throughput_mib_s);
         println!("    latency p50:  {:.2} us", pattern.request_latency_p50_us);
@@ -1375,7 +1377,7 @@ fn print_expert_io_human(report: &ExpertIoReport) {
         println!("    Linux process storage read: {} bytes (page-cache influenced)", bytes);
     }
     }
-    println!("");
+    println!();
     println!("  {}", report.note);
 }
 
@@ -1758,7 +1760,7 @@ fn print_human(report: &BenchReport) {
     println!("  version:    {}", report.version);
     println!("  phase:      {}", report.phase);
     println!("  started:    {}", report.started_at_unix);
-    println!("");
+    println!();
     println!("  {:<28} {:>14} {:<8} {}", "name", "value", "unit", "notes");
     println!("  {}", "-".repeat(70));
     for m in &report.measurements {
@@ -1767,7 +1769,7 @@ fn print_human(report: &BenchReport) {
             m.name, m.value, m.unit, m.notes
         );
     }
-    println!("");
+    println!();
     println!(
         "  summary: {}/{} passed, {} failed",
         report.summary.passed, report.summary.total, report.summary.failed
@@ -1782,8 +1784,8 @@ fn print_info() {
     println!("    - monitor_envelope_read: time to read current envelope");
     println!("    - monitor_history_read:  time to build a thermal history window");
     println!("    - monitor_predict:    time to run throttle prediction");
-    println!("");
-    println!("");
+    println!();
+    println!();
     println!("  Phase 1 measures (kernels):");
     println!("    - pack_tq1_0_ns_per_element:   pack 1M trits, ns per element");
     println!("    - unpack_tq1_0_ns_per_element: unpack 1M trits, ns per element");
@@ -1792,7 +1794,7 @@ fn print_info() {
     println!("    - pack_tq1_0_scalar_ns_per_element: scalar only, ns per element");
     println!("    - pack_tq1_0_avx2_ns_per_element:   AVX2 only, ns per element");
     println!("    - pack_tq1_0_avx2_speedup:          ratio, scalar / AVX2");
-    println!("");
+    println!();
     println!("  Phase 1 will add:");
     println!("    - decode_tokens_per_sec: for each model in the catalog");
     println!("    - prefill_tokens_per_sec: for each model in the catalog");
@@ -1800,11 +1802,11 @@ fn print_info() {
     println!("    - peak_ram_mb:           per model");
     println!("    - wikitext2_perplexity:  per model");
     println!("    - mmlu_score:            per model");
-    println!("");
+    println!();
     println!("  Phase 5A: expert-io --file <path> measures bounded sequential/random file reads");
     println!("  Phase 5B: expert-cache --file <path> replays synthetic expert traces across cache policies");
     println!("  Both are storage/cache probes, not end-to-end model throughput benchmarks.");
-    println!("");
+    println!();
     println!("  Phase 2 through 6 extend the harness with the acceptance tests");
     println!("  AT-1 through AT-8 defined in Section 13 of the Master File.");
 }
