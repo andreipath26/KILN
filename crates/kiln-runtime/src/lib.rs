@@ -10,7 +10,7 @@ pub mod profile;
 pub use profile::{physical_cores, SystemProfile, Tier};
 pub mod runtime_dispatch;
 pub mod backends;
-pub use runtime_dispatch::{RuntimeBackend, RuntimeDispatcher, RuntimeOp, RuntimeResult};
+pub use runtime_dispatch::{RuntimeBackend, RuntimeDispatcher, RuntimeError, RuntimeOp, RuntimeResult};
 pub use backends::llama_cpp::LlamaCppBackend;
 pub mod sanity;
 pub use sanity::{run_canaries, Canary, SanityError, Watchdog, WatchdogVerdict, CANARIES};
