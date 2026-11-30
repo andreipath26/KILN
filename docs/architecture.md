@@ -6,7 +6,7 @@
 
 KILN is a local inference runtime intended to coordinate model execution across heterogeneous compute and memory tiers. The user-facing model/API path should remain stable while runtime policy selects supported operations and backends. KILN owns placement and dispatch policy; backend libraries provide the kernels and device execution they actually support.
 
-The intended topology includes CPU, integrated/discrete GPU, NPU, RAM, accelerator memory, and NVMe where available. These are design targets, not a claim that every backend or placement path is currently available. Shared physical memory must be counted once; compute and bandwidth contention still need separate measurement. The Dell Latitude 7490 is the minimum acceptance machine, not the product boundary.
+The intended topology includes CPU, integrated/discrete GPU, NPU, RAM, accelerator memory, and NVMe where available. These are design targets, not a claim that every backend or placement path is currently available. Shared physical memory must be counted once; compute and bandwidth contention still need separate measurement. The available 2-vCPU cloud Linux VM is the current acceptance host; the Dell Latitude 7490 is deferred because it is unavailable. VM results do not certify bare-metal performance.
 
 ## Current implementation boundary
 
