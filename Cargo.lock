@@ -790,7 +790,6 @@ name = "kiln-api"
 version = "0.0.1"
 dependencies = [
  "axum",
- "kiln-core",
  "kiln-hal",
  "kiln-models",
  "kiln-runtime",
@@ -844,7 +843,6 @@ name = "kiln-core"
 version = "0.0.1"
 dependencies = [
  "kiln-hal",
- "kiln-io",
  "kiln-kernels",
  "kiln-mem",
  "kiln-models",
@@ -857,7 +855,6 @@ name = "kiln-hal"
 version = "0.0.1"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -885,7 +882,6 @@ version = "0.0.1"
 dependencies = [
  "kiln-hal",
  "serde",
- "serde_json",
 ]
 
 [[package]]
