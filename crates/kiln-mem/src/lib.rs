@@ -16,7 +16,11 @@ pub use tier::Tier;
 pub use manager::{MemoryManager, TensorId};
 pub use policy::{RebalancePolicy, RebalanceReport};
 pub use error::{LoadError, EvictError};
-pub use expert_cache::{ExpertCache, ExpertCachePolicy, ExpertCacheStats, ExpertKey, InsertOutcome, ResizeOutcome};
+pub use expert_cache::{
+    default_expert_cache_mb, ExpertCache, ExpertCachePolicy, ExpertCacheStats,
+    ExpertCacheTelemetry, ExpertKey, InsertOutcome, PageAlignedBuffer, PageAlignedBufferPool,
+    ResizeOutcome, EXPERT_PAGE_SIZE,
+};
 pub use expert_prefetch::{ExpertPrefetcher, PrefetchCandidate, PrefetchStats};
 
 pub mod predictor_eval;

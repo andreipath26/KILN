@@ -27,6 +27,8 @@ pub struct AsyncExpertStats {
     pub worker_service_nanos: u64,
     /// Bytes returned by completed successful predictions, including cached.
     pub completed_operand_bytes: u64,
+    /// Bytes fetched asynchronously from backing storage (excluding cache hits).
+    pub bytes_read_async: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +39,36 @@ pub struct ExpertReadCompletion {
     pub key: ExpertKey,
     pub result: Result<Arc<[u8]>, String>,
     pub worker_service_nanos: u64,
+    pub bytes_read_async: u64,
 }
+
+/// Select the top-k expert keys for `layer` from raw router gating logits.
+/// Ties are broken deterministically by lower expert_id.
+pub fn select_top_k_from_logits(layer: u32, gating_logits: &[f32], top_k: usize) -> Vec<ExpertKey> {
+    if top_k == 0 || gating_logits.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(usize, f32)> = gating_logits
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite())
+        .collect();
+    ranked.sort_by(|(id_a, val_a), (id_b, val_b)| {
+        val_b
+            .total_cmp(val_a)
+            .then_with(|| id_a.cmp(id_b))
+    });
+    ranked
+        .into_iter()
+        .take(top_k)
+        .map(|(expert_id, _)| ExpertKey {
+            layer,
+            expert_id: expert_id as u32,
+        })
+        .collect()
+}
+
 struct ReadRequest { epoch: u64, key: ExpertKey }
 enum WorkerReadBackend {
     Cached(Arc<CachedExpertBlobReader>),
@@ -49,15 +80,33 @@ enum WorkerReadBackend {
     Uring(LinuxUringExpertReader),
 }
 impl WorkerReadBackend {
-    fn read(&mut self, key: ExpertKey) -> Result<Arc<[u8]>, String> {
+    fn read(&mut self, key: ExpertKey) -> (Result<Arc<[u8]>, String>, u64) {
         match self {
-            Self::Cached(reader) => reader.read_speculative_expert_shared(key)
-                .map_err(|e|e.to_string()),
-            Self::Forked { cache, source } => cache.read_speculative_with_fork(source, key)
-                .map_err(|e| e.to_string()),
+            Self::Cached(reader) => {
+                let res = reader.read_speculative_expert_shared(key).map_err(|e| e.to_string());
+                let async_bytes = res.as_ref().map_or(0, |b| b.len() as u64);
+                (res, async_bytes)
+            }
+            Self::Forked { cache, source } => {
+                let res = cache.read_speculative_with_fork(source, key).map_err(|e| e.to_string());
+                let async_bytes = res.as_ref().map_or(0, |b| b.len() as u64);
+                (res, async_bytes)
+            }
             #[cfg(target_os = "linux")]
-            Self::Uring(reader) => reader.read_expert(key.layer,key.expert_id)
-                .map(Arc::from).map_err(|e|e.to_string()),
+            Self::Uring(reader) => {
+                let before = reader.bytes_read_async();
+                let res = reader
+                    .read_expert(key.layer, key.expert_id)
+                    .map(Arc::from)
+                    .map_err(|e| e.to_string());
+                let delta = reader.bytes_read_async().saturating_sub(before);
+                let async_bytes = if delta > 0 {
+                    delta
+                } else {
+                    res.as_ref().map_or(0, |b: &Arc<[u8]>| b.len() as u64)
+                };
+                (res, async_bytes)
+            }
         }
     }
 }
@@ -137,15 +186,16 @@ impl AsyncExpertPrefetch {
                             epoch: request.epoch, key: request.key,
                             result: Err("stale epoch; read skipped".into()),
                             worker_service_nanos: 0,
+                            bytes_read_async: 0,
                         });
                         continue;
                     }
                     let started = std::time::Instant::now();
-                    let result = backend.read(request.key);
+                    let (result, bytes_read_async) = backend.read(request.key);
                     let nanos = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                     let _ = sender_done.send(ExpertReadCompletion {
                         epoch: request.epoch, key: request.key,
-                        result, worker_service_nanos: nanos,
+                        result, worker_service_nanos: nanos, bytes_read_async,
                     });
                 }
             }));
@@ -193,15 +243,16 @@ impl AsyncExpertPrefetch {
                         epoch:request.epoch,key:request.key,
                         result:Err("stale epoch; read skipped".to_owned()),
                         worker_service_nanos: 0,
+                        bytes_read_async: 0,
                     });
                     continue;
                 }
                 let started = std::time::Instant::now();
-                let result=worker_state.backend.read(request.key);
+                let (result, bytes_read_async) = worker_state.backend.read(request.key);
                 let worker_service_nanos = started.elapsed().as_nanos()
                     .min(u64::MAX as u128) as u64;
                 let _ = worker_state.sender.send(ExpertReadCompletion {
-                    epoch:request.epoch,key:request.key,result,worker_service_nanos,
+                    epoch:request.epoch,key:request.key,result,worker_service_nanos,bytes_read_async,
                 });
             }
         });
@@ -289,6 +340,8 @@ impl AsyncExpertPrefetch {
             self.stats.completed+=1;
             self.stats.worker_service_nanos = self.stats.worker_service_nanos
                 .saturating_add(item.worker_service_nanos);
+            self.stats.bytes_read_async = self.stats.bytes_read_async
+                .saturating_add(item.bytes_read_async);
             if let Ok(ref bytes) = item.result {
                 self.stats.completed_operand_bytes = self.stats.completed_operand_bytes
                     .saturating_add(bytes.len() as u64);

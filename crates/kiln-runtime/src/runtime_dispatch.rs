@@ -31,6 +31,16 @@ pub enum RuntimeOp {
     MoETracePredict {
         epoch: u64, current: ExpertKey, candidates: Vec<ExpertKey>, top_k: usize,
     },
+    /// Predictive router-head lookahead from layer L / L+1 gating logits.
+    MoELookaheadLogits {
+        epoch: u64,
+        layer: u32,
+        gating_logits: Vec<f32>,
+        next_layer_logits: Option<Vec<f32>>,
+        top_k: usize,
+    },
+    /// Query bounded MoE expert cache telemetry.
+    MoECacheTelemetry,
     /// Poll completed speculative I/O without blocking the decode thread.
     MoEPoll,
     /// Only the actual router keys can authorize bytes for compute.
@@ -59,6 +69,7 @@ pub enum RuntimeResult {
     MoEPrefetchSubmitted { submitted: usize, rejected: usize },
     MoEWarmupReport(kiln_io::ExpertWarmupReport),
     MoECacheResizeResult(kiln_mem::ResizeOutcome),
+    MoECacheTelemetry(kiln_mem::ExpertCacheTelemetry),
     MoEStaged { count: usize },
     MoEExpertBytes {
         experts: Vec<(ExpertKey, Arc<[u8]>)>,

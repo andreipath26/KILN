@@ -394,6 +394,9 @@ enum Commands {
         /// Opt into on-demand mmap reads for routed expert tensors in supported MoE models.
         #[arg(long)]
         lazy_moe_experts: bool,
+        /// Bounded user-space MoE expert cache size in MiB (defaults to safe RAM headroom).
+        #[arg(long)]
+        expert_cache_mb: Option<u64>,
     },
     /// Private persistent worker for the UI; launched through validated stream mode.
     #[command(hide = true)]
@@ -563,6 +566,9 @@ enum Commands {
         /// Opt into on-demand mmap reads for supported MoE expert tensors.
         #[arg(long)]
         lazy_moe_experts: bool,
+        /// Bounded user-space MoE expert cache size in MiB (defaults to safe RAM headroom).
+        #[arg(long)]
+        expert_cache_mb: Option<u64>,
         /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
@@ -1264,7 +1270,8 @@ async fn main() {
                 }
             }
         }
-        Commands::Run { model, max_tokens, keep_context, native_greedy, spec_type, lazy_moe_experts } => {
+        Commands::Run { model, max_tokens, keep_context, native_greedy, spec_type, lazy_moe_experts, expert_cache_mb } => {
+            let _ = expert_cache_mb;
             if max_tokens == 0 {
                 eprintln!("run: --max-tokens must be at least 1");
                 std::process::exit(2);
@@ -1377,7 +1384,7 @@ async fn main() {
                 Err(error) => { eprintln!("search worker failed: {error}"); std::process::exit(1); }
             }
         }
-        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy, lazy_moe_experts, json } => {
+        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy, lazy_moe_experts, expert_cache_mb, json } => {
             let model = match model_library::resolve_model_identifier(&model) {
                 Ok(path) => path.display().to_string(),
                 Err(error) => { eprintln!("bench: {error}"); std::process::exit(2); }
@@ -1393,6 +1400,7 @@ async fn main() {
 
             use kiln_runtime::{LlamaCppBackend, RuntimeDispatcher, RuntimeOp, RuntimeResult, SystemProfile};
             let mut profile = SystemProfile::load_or_probe();
+            let effective_expert_cache_mb = expert_cache_mb.unwrap_or_else(|| profile.default_expert_cache_mb());
             if let Some(threads) = threads {
                 if threads == 0 {
                     eprintln!("bench: --threads must be at least 1");
@@ -1485,6 +1493,10 @@ async fn main() {
 
             let memory_after_benchmark = process_memory_kib();
             let io_after_benchmark = process_io_bytes();
+            let expert_cache_telemetry = match dispatcher.dispatch(RuntimeOp::MoECacheTelemetry) {
+                Ok(RuntimeResult::MoECacheTelemetry(t)) => t,
+                _ => Default::default(),
+            };
 
             // Report distribution statistics as well as means. A mean alone can
             // hide noisy runs and is insufficient for controlled comparisons.
@@ -1506,6 +1518,11 @@ async fn main() {
                 "requested_microbatch": microbatch,
                 "sampling_path": if native_greedy { "native_greedy" } else { "rust_logits_greedy" },
                 "lazy_moe_experts": lazy_moe_experts,
+                "expert_cache_mb": effective_expert_cache_mb,
+                "expert_cache_hits": expert_cache_telemetry.expert_cache_hits,
+                "expert_cache_misses": expert_cache_telemetry.expert_cache_misses,
+                "bytes_read_async": expert_cache_telemetry.bytes_read_async,
+                "stall_ms": expert_cache_telemetry.stall_ms,
                 "measured_runs": runs,
                 "load_ms": load_ms,
                 "process_io": {
@@ -1573,6 +1590,12 @@ async fn main() {
                 println!("  profile:           {:?}, threads={}, batch={}, microbatch={}, context={}",
                     profile.tier, profile.n_threads, profile.n_batch, microbatch, profile.n_ctx);
                 println!("  lazy MoE experts:  {}", lazy_moe_experts);
+                println!("  expert cache:      {} MiB (hits={}, misses={}, async_read={} B, stall={:.2} ms)",
+                    effective_expert_cache_mb,
+                    expert_cache_telemetry.expert_cache_hits,
+                    expert_cache_telemetry.expert_cache_misses,
+                    expert_cache_telemetry.bytes_read_async,
+                    expert_cache_telemetry.stall_ms);
                 println!("  load:              {:.2} ms", load_ms);
                 if let Some(memory) = memory_after_benchmark {
                     println!("  process RSS:       {} KiB (peak to date {} KiB; does not include OS page cache)",
@@ -1871,6 +1894,16 @@ mod cli_tests {
         assert_eq!(truncate_for_display("é界", 2), "é界");
         assert_eq!(truncate_for_display("abc", 0), "...");
         assert_eq!(truncate_for_display("", 3), "");
+    }
+
+    #[test]
+    fn expert_cache_mb_flag_is_parsed_on_bench_and_run() {
+        let bench_default = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
+        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, .. }));
+        let bench_set = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--expert-cache-mb", "4096"]).unwrap();
+        assert!(matches!(bench_set.command, Commands::Bench { expert_cache_mb: Some(4096), .. }));
+        let run_set = Cli::try_parse_from(["kiln", "run", "model.gguf", "--expert-cache-mb", "2048"]).unwrap();
+        assert!(matches!(run_set.command, Commands::Run { expert_cache_mb: Some(2048), .. }));
     }
 }
 
@@ -2388,7 +2421,7 @@ fn bench_once(
         "sampling_path": if native_greedy { "native_greedy" } else { "rust_logits_greedy" },
         "generated_tokens": generated_tokens,
         "token_fingerprint_fnv1a64": format!("{token_fingerprint_fnv1a64:016x}"),
-        "token_ids_sha256_le_i32": format!("{:x}", token_ids_sha256.finalize()),
+        "token_ids_sha256_le_i32": token_ids_sha256.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "eos_encountered": eos_encountered,
         "tokenization_ms": tokenization_ms,
         "prefill_ms": prefill_ms,

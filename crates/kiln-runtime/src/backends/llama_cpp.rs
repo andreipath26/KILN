@@ -38,7 +38,8 @@ impl RuntimeBackend for LlamaCppBackend {
     fn execute(&mut self, op: &RuntimeOp) -> Result<RuntimeResult, RuntimeError> {
         match op {
             RuntimeOp::MoECacheResize { .. } | RuntimeOp::MoEWarmup { .. } | RuntimeOp::MoEWarmupHistory { .. }
-                | RuntimeOp::MoETracePredict { .. } | RuntimeOp::MoEBeginToken { .. }
+                | RuntimeOp::MoETracePredict { .. } | RuntimeOp::MoELookaheadLogits { .. }
+                | RuntimeOp::MoECacheTelemetry | RuntimeOp::MoEBeginToken { .. }
                 | RuntimeOp::MoEPrefetch { .. } | RuntimeOp::MoEPoll
                 | RuntimeOp::MoECommit { .. } => Err(RuntimeError::NoBackend),
             RuntimeOp::Load { path, n_ctx, n_batch, n_ubatch, n_threads, lazy_moe_experts } => {

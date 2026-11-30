@@ -12,6 +12,7 @@ pub struct AsyncGuardedExpertCoordinator {
     guard: ExpertCommitGuard,
     predictor: ExpertPrefetcher,
     closed_epoch: Option<u64>,
+    stall_nanos: u64,
 }
 
 impl AsyncGuardedExpertCoordinator {
@@ -32,6 +33,7 @@ impl AsyncGuardedExpertCoordinator {
             ),
             predictor: ExpertPrefetcher::new(pending_requests, pending_bytes),
             closed_epoch: None,
+            stall_nanos: 0,
         }
     }
 
@@ -54,6 +56,7 @@ impl AsyncGuardedExpertCoordinator {
             guard: ExpertCommitGuard::new(guard_bytes, guard_entries),
             predictor: ExpertPrefetcher::new(pending_requests, pending_bytes),
             closed_epoch: None,
+            stall_nanos: 0,
         })
     }
 
@@ -88,6 +91,7 @@ impl AsyncGuardedExpertCoordinator {
             guard:ExpertCommitGuard::new(guard_bytes,guard_entries),
             predictor: ExpertPrefetcher::new(pending_requests,pending_bytes),
             closed_epoch: None,
+            stall_nanos: 0,
         })
     }
 
@@ -268,8 +272,14 @@ impl AsyncGuardedExpertCoordinator {
         for (&key, data) in &ready {
             self.reader.promote_authoritative_expert(key, Arc::clone(data))?;
         }
-        for key in committed.missing {
-            ready.insert(key, self.reader.read_expert_shared(key.layer, key.expert_id)?);
+        if !committed.missing.is_empty() {
+            let stall_start = std::time::Instant::now();
+            for key in committed.missing {
+                ready.insert(key, self.reader.read_expert_shared(key.layer, key.expert_id)?);
+            }
+            self.stall_nanos = self
+                .stall_nanos
+                .saturating_add(stall_start.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         }
         let mut experts = Vec::with_capacity(actual.len());
         for &key in actual {
@@ -290,9 +300,61 @@ impl AsyncGuardedExpertCoordinator {
         })
     }
 
+    /// Predictive router-head lookahead: select top-k experts from layer L's
+    /// gating logits (and optional layer L+1 gating logits) and submit them
+    /// concurrently to the async prefetch queue (`io_uring` on Linux).
+    pub fn schedule_lookahead_from_logits(
+        &mut self,
+        epoch: u64,
+        layer: u32,
+        gating_logits: &[f32],
+        next_layer_logits: Option<&[f32]>,
+        top_k: usize,
+    ) -> Result<(usize, usize), ExpertBlobError> {
+        if self.closed_epoch == Some(epoch) {
+            return Err(ExpertBlobError::InvalidRoute(
+                "token epoch already committed".into(),
+            ));
+        }
+        if self.guard.epoch() != epoch || epoch == 0 {
+            return Err(ExpertBlobError::InvalidRoute(
+                "lookahead epoch mismatch".into(),
+            ));
+        }
+        let mut keys = crate::select_top_k_from_logits(layer, gating_logits, top_k);
+        if let Some(next_logits) = next_layer_logits {
+            if let Some(next_layer) = layer.checked_add(1) {
+                keys.extend(crate::select_top_k_from_logits(
+                    next_layer,
+                    next_logits,
+                    top_k,
+                ));
+            }
+        }
+        if keys.is_empty() {
+            return Ok((0, 0));
+        }
+        self.prefetch.submit_batch(epoch, &keys)
+    }
+
     /// Fail-safe dynamic RAM pressure response without changing routing.
     pub fn resize_cache(&self, capacity_bytes: u64) -> kiln_mem::ResizeOutcome {
         self.reader.resize_cache(capacity_bytes)
+    }
+
+    pub fn cache_stats(&self) -> kiln_mem::ExpertCacheStats {
+        self.reader.cache_stats()
+    }
+
+    pub fn telemetry(&self) -> kiln_mem::ExpertCacheTelemetry {
+        let cache = self.reader.cache_stats();
+        let prefetch = self.prefetch.stats();
+        kiln_mem::ExpertCacheTelemetry {
+            expert_cache_hits: cache.hits,
+            expert_cache_misses: cache.misses,
+            bytes_read_async: prefetch.bytes_read_async,
+            stall_ms: self.stall_nanos as f64 / 1_000_000.0,
+        }
     }
 
     pub fn guard_stats(&self) -> CommitStats { self.guard.stats() }
