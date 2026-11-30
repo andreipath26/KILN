@@ -565,6 +565,9 @@ enum Commands {
         /// Physical microbatch size for controlled comparisons.
         #[arg(long)]
         ubatch: Option<u32>,
+        /// Context size in tokens for controlled comparisons (defaults to system profile n_ctx).
+        #[arg(long, visible_alias = "context")]
+        ctx: Option<u32>,
         /// Explicitly select native greedy sampling (now the default unless --force-ffi-sampler is passed).
         #[arg(long)]
         native_greedy: bool,
@@ -1409,7 +1412,7 @@ async fn main() {
                 Err(error) => { eprintln!("search worker failed: {error}"); std::process::exit(1); }
             }
         }
-        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, native_greedy: _, force_ffi_sampler, lazy_moe_experts, expert_cache_mb, json } => {
+        Commands::Bench { model, prompt, tokens, runs, warmup, threads, batch, ubatch, ctx, native_greedy: _, force_ffi_sampler, lazy_moe_experts, expert_cache_mb, json } => {
             let model = match model_library::resolve_model_identifier(&model) {
                 Ok(path) => path.display().to_string(),
                 Err(error) => { eprintln!("bench: {error}"); std::process::exit(2); }
@@ -1441,6 +1444,13 @@ async fn main() {
                     std::process::exit(2);
                 }
                 profile.n_batch = batch;
+            }
+            if let Some(ctx) = ctx {
+                if ctx == 0 {
+                    eprintln!("bench: --ctx must be at least 1");
+                    std::process::exit(2);
+                }
+                profile.n_ctx = ctx;
             }
             let microbatch = ubatch.unwrap_or(profile.n_batch.min(512));
             if microbatch == 0 || microbatch > profile.n_batch {
@@ -1723,7 +1733,7 @@ fn benchmark_stats(measurements: &[serde_json::Value], key: &str) -> serde_json:
     values.sort_by(f64::total_cmp);
     let count = values.len();
     let mean = values.iter().sum::<f64>() / count as f64;
-    let median = if count % 2 == 0 {
+    let median = if count.is_multiple_of(2) {
         (values[count / 2 - 1] + values[count / 2]) / 2.0
     } else {
         values[count / 2]
@@ -1999,11 +2009,19 @@ mod cli_tests {
     #[test]
     fn expert_cache_mb_flag_is_parsed_on_bench_and_run() {
         let bench_default = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
-        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, lazy_moe_experts: false, json: false, .. }));
+        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, lazy_moe_experts: false, json: false, ctx: None, .. }));
         let bench_set = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--expert-cache-mb", "4096", "--lazy-moe-experts", "--json"]).unwrap();
         assert!(matches!(bench_set.command, Commands::Bench { expert_cache_mb: Some(4096), lazy_moe_experts: true, json: true, .. }));
         let run_set = Cli::try_parse_from(["kiln", "run", "model.gguf", "--expert-cache-mb", "2048", "--lazy-moe-experts", "--json"]).unwrap();
         assert!(matches!(run_set.command, Commands::Run { expert_cache_mb: Some(2048), lazy_moe_experts: true, json: true, .. }));
+    }
+
+    #[test]
+    fn context_flag_is_parsed_on_bench() {
+        let bench_ctx = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--ctx", "576"]).unwrap();
+        assert!(matches!(bench_ctx.command, Commands::Bench { ctx: Some(576), .. }));
+        let bench_context = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--context", "1024"]).unwrap();
+        assert!(matches!(bench_context.command, Commands::Bench { ctx: Some(1024), .. }));
     }
 }
 
