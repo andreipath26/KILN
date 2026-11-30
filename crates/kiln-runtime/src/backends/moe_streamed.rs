@@ -27,6 +27,14 @@ impl MoEStreamBackend {
         self.loader.prewarm_experts(ranked, max_bytes)
             .map_err(|error| RuntimeError::ExpertStream(error.to_string()))
     }
+
+    pub fn telemetry(&self) -> kiln_mem::ExpertCacheTelemetry {
+        self.loader.telemetry()
+    }
+
+    pub fn cache_stats(&self) -> kiln_mem::ExpertCacheStats {
+        self.loader.cache_stats()
+    }
 }
 
 impl RuntimeBackend for MoEStreamBackend {
@@ -41,6 +49,8 @@ impl RuntimeBackend for MoEStreamBackend {
                 | RuntimeOp::MoEBeginToken { .. }
                 | RuntimeOp::MoEPrefetch { .. }
                 | RuntimeOp::MoETracePredict { .. }
+                | RuntimeOp::MoELookaheadLogits { .. }
+                | RuntimeOp::MoECacheTelemetry
                 | RuntimeOp::MoEPoll
                 | RuntimeOp::MoECommit { .. }
         )
@@ -77,6 +87,21 @@ impl RuntimeBackend for MoEStreamBackend {
                     .predict_from_router_trace(*epoch, *current, candidates, *top_k)
                     .map_err(|e| RuntimeError::ExpertStream(e.to_string()))?;
                 Ok(RuntimeResult::MoEPrefetchSubmitted { submitted, rejected })
+            }
+            RuntimeOp::MoELookaheadLogits { epoch, layer, gating_logits, next_layer_logits, top_k } => {
+                let (submitted, rejected) = self.loader
+                    .schedule_lookahead_from_logits(
+                        *epoch,
+                        *layer,
+                        gating_logits,
+                        next_layer_logits.as_deref(),
+                        *top_k,
+                    )
+                    .map_err(|e| RuntimeError::ExpertStream(e.to_string()))?;
+                Ok(RuntimeResult::MoEPrefetchSubmitted { submitted, rejected })
+            }
+            RuntimeOp::MoECacheTelemetry => {
+                Ok(RuntimeResult::MoECacheTelemetry(self.loader.telemetry()))
             }
             RuntimeOp::MoEPrefetch { epoch, experts } => {
                 let (submitted, rejected) = self.loader
@@ -377,5 +402,158 @@ mod tests {
         }));
         assert!(!backend.supports(&RuntimeOp::MoEPoll));
         assert!(!backend.supports(&RuntimeOp::MoEBeginToken{epoch:1}));
+    }
+
+    #[test]
+    fn synthetic_multilayer_moe_streaming_slru_lookahead_and_telemetry() {
+        let root = std::env::temp_dir().join(format!(
+            "kiln-multilayer-moe-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("moe_multilayer.bin");
+        // 4 layers x 4 experts x 4096 bytes = 65536 bytes (4 KiB page-aligned slices).
+        let layers = 4u32;
+        let experts_per_layer = 4u32;
+        let slice_bytes = 4096u64;
+        let mut blob = vec![0u8; (layers * experts_per_layer) as usize * slice_bytes as usize];
+        let mut ranges = Vec::new();
+        for layer in 0..layers {
+            for expert_id in 0..experts_per_layer {
+                let idx = (layer * experts_per_layer + expert_id) as usize;
+                let offset = idx as u64 * slice_bytes;
+                let fill = ((layer * 17 + expert_id * 31 + 5) & 0xff) as u8;
+                blob[offset as usize..(offset + slice_bytes) as usize].fill(fill);
+                ranges.push(ExpertRange {
+                    layer,
+                    expert_id,
+                    byte_offset: offset,
+                    byte_length: slice_bytes,
+                });
+            }
+        }
+        std::fs::write(&source, &blob).unwrap();
+        let table = ExpertTable {
+            blob_version: 1,
+            blob_size: blob.len() as u64,
+            ranges,
+        };
+
+        // Capacity = 5 * 4096 = 20480 bytes (bounded below total 65536 bytes).
+        let capacity = 5 * slice_bytes;
+        #[cfg(target_os = "linux")]
+        let coordinator = AsyncGuardedExpertCoordinator::new_linux_uring(
+            &source,
+            table.clone(),
+            capacity,
+            ExpertCachePolicy::Slru,
+            8,
+            8 * slice_bytes,
+            8 * slice_bytes,
+            8,
+            false,
+        )
+        .unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let coordinator = {
+            let reader = Arc::new(
+                CachedExpertBlobReader::open(&source, table.clone(), capacity, ExpertCachePolicy::Slru)
+                    .unwrap(),
+            );
+            AsyncGuardedExpertCoordinator::new(reader, 8, 8 * slice_bytes, 8 * slice_bytes, 8)
+        };
+
+        let mut dispatch = RuntimeDispatcher::new();
+        dispatch.register(Box::new(MoEStreamBackend::new(coordinator)));
+
+        // Epoch 1: predictive router-head lookahead on layer 0 + layer 1 logits.
+        dispatch.dispatch(RuntimeOp::MoEBeginToken { epoch: 1 }).unwrap();
+        match dispatch
+            .dispatch(RuntimeOp::MoELookaheadLogits {
+                epoch: 1,
+                layer: 0,
+                gating_logits: vec![0.1, 2.5, 0.3, 1.9], // top-2: expert 1, expert 3
+                next_layer_logits: Some(vec![3.0, 0.2, 1.5, 0.1]), // top-2: expert 0, expert 2
+                top_k: 2,
+            })
+            .unwrap()
+        {
+            RuntimeResult::MoEPrefetchSubmitted { submitted, rejected } => {
+                assert_eq!(submitted, 4);
+                assert_eq!(rejected, 0);
+            }
+            _ => panic!("expected MoEPrefetchSubmitted"),
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut staged = 0usize;
+        while staged < 4 {
+            match dispatch.dispatch(RuntimeOp::MoEPoll).unwrap() {
+                RuntimeResult::MoEStaged { count } => staged += count,
+                _ => panic!("expected MoEStaged"),
+            }
+            assert!(std::time::Instant::now() < deadline, "lookahead prefetch stalled");
+            std::thread::yield_now();
+        }
+
+        // Commit actual router selections (including 1 unpredicted expert on layer 2).
+        let actual = vec![
+            ExpertKey { layer: 0, expert_id: 1 },
+            ExpertKey { layer: 1, expert_id: 0 },
+            ExpertKey { layer: 2, expert_id: 2 },
+        ];
+        match dispatch
+            .dispatch(RuntimeOp::MoECommit {
+                epoch: 1,
+                actual: actual.clone(),
+            })
+            .unwrap()
+        {
+            RuntimeResult::MoEExpertBytes {
+                experts,
+                predicted_hits,
+                authoritative_reads,
+            } => {
+                assert_eq!(predicted_hits, 2);
+                assert_eq!(authoritative_reads, 1);
+                for (key, data) in &experts {
+                    let idx = (key.layer * experts_per_layer + key.expert_id) as usize;
+                    let off = idx * slice_bytes as usize;
+                    assert_eq!(data.as_ref(), &blob[off..off + slice_bytes as usize]);
+                }
+            }
+            _ => panic!("expected MoEExpertBytes"),
+        }
+
+        // Epoch 2: re-access (0, 1) to promote in SLRU, then scan other layers to verify bounded budget.
+        for epoch in 2..=6u64 {
+            dispatch.dispatch(RuntimeOp::MoEBeginToken { epoch }).unwrap();
+            let k = if epoch == 2 {
+                ExpertKey { layer: 0, expert_id: 1 }
+            } else {
+                ExpertKey { layer: 3, expert_id: (epoch as u32 - 3) % experts_per_layer }
+            };
+            let _ = dispatch
+                .dispatch(RuntimeOp::MoECommit {
+                    epoch,
+                    actual: vec![k],
+                })
+                .unwrap();
+        }
+
+        match dispatch.dispatch(RuntimeOp::MoECacheTelemetry).unwrap() {
+            RuntimeResult::MoECacheTelemetry(t) => {
+                assert!(t.expert_cache_hits >= 1, "expected at least 1 SLRU cache hit");
+                assert!(t.expert_cache_misses >= 1, "expected at least 1 cache miss");
+                assert!(t.bytes_read_async >= 4 * slice_bytes);
+                assert!(t.stall_ms >= 0.0);
+            }
+            _ => panic!("expected MoECacheTelemetry"),
+        }
+
+        drop(dispatch);
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }

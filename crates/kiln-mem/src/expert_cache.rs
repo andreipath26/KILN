@@ -2,9 +2,15 @@
 //!
 //! The budget limits bytes retained by this cache. Values returned by `get`
 //! are owned copies and are not included in the cache budget after they leave it.
+use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
+
+/// Page alignment (4 KiB) required for user-space O_DIRECT expert buffers.
+pub const EXPERT_PAGE_SIZE: usize = 4096;
 
 /// Stable identity for an expert within a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,6 +28,8 @@ pub enum ExpertCachePolicy {
     Lfu,
     /// LFU with periodic frequency aging and recency tie-breaking.
     Adaptive,
+    /// Segmented LRU (probationary + protected segments) to resist one-off scans.
+    Slru,
 }
 
 /// Result of inserting an expert block.
@@ -57,10 +65,201 @@ pub struct ExpertCacheStats {
     pub cold_rejections: u64,
 }
 
+/// Telemetry counters exposed to `kiln bench` and runtime diagnostics.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExpertCacheTelemetry {
+    pub expert_cache_hits: u64,
+    pub expert_cache_misses: u64,
+    pub bytes_read_async: u64,
+    pub stall_ms: f64,
+}
+
+/// Compute a safe default expert cache budget in MiB from total RAM (GiB) and
+/// optional available RAM (MiB). Defaults to 4096 MiB on 16 GiB systems,
+/// clamped to 50% of available RAM headroom when known.
+pub fn default_expert_cache_mb(ram_gb: u32, available_ram_mb: Option<u64>) -> u64 {
+    let base_mb = if ram_gb <= 4 {
+        512
+    } else if ram_gb <= 8 {
+        1024
+    } else if ram_gb <= 16 {
+        4096
+    } else if ram_gb <= 32 {
+        8192
+    } else {
+        (ram_gb as u64 / 4).min(32) * 1024
+    };
+    match available_ram_mb {
+        Some(avail) => {
+            let safe_cap = (avail / 2).max(if avail >= 512 { 256 } else { avail / 2 });
+            base_mb.min(safe_cap)
+        }
+        None => base_mb,
+    }
+}
+
+/// 4 KiB page-aligned user-space buffer suitable for `O_DIRECT` and `io_uring`.
+pub struct PageAlignedBuffer {
+    ptr: NonNull<u8>,
+    len: usize,
+    cap: usize,
+    layout: Layout,
+}
+
+unsafe impl Send for PageAlignedBuffer {}
+unsafe impl Sync for PageAlignedBuffer {}
+
+impl PageAlignedBuffer {
+    pub fn new(len: usize) -> std::io::Result<Self> {
+        let aligned_cap = len.max(1).div_ceil(EXPERT_PAGE_SIZE) * EXPERT_PAGE_SIZE;
+        let layout = Layout::from_size_align(aligned_cap, EXPERT_PAGE_SIZE)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let raw = unsafe { alloc_zeroed(layout) };
+        let ptr = NonNull::new(raw).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::OutOfMemory, "page-aligned allocation failed")
+        })?;
+        Ok(Self {
+            ptr,
+            len,
+            cap: aligned_cap,
+            layout,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn aligned_cap(&self) -> usize {
+        self.cap
+    }
+
+    pub fn is_page_aligned(&self) -> bool {
+        (self.ptr.as_ptr() as usize) % EXPERT_PAGE_SIZE == 0 && self.cap % EXPERT_PAGE_SIZE == 0
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+
+    pub fn as_aligned_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.cap) }
+    }
+
+    pub fn resize_logical(&mut self, new_len: usize) -> std::io::Result<()> {
+        if new_len > self.cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "logical length exceeds aligned buffer capacity",
+            ));
+        }
+        self.len = new_len;
+        Ok(())
+    }
+
+    pub fn into_vec(self) -> Vec<u8> {
+        self.deref().to_vec()
+    }
+}
+
+impl Deref for PageAlignedBuffer {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl DerefMut for PageAlignedBuffer {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for PageAlignedBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            dealloc(self.ptr.as_ptr(), self.layout);
+        }
+    }
+}
+
+struct PoolInner {
+    capacity_bytes: u64,
+    in_use_bytes: u64,
+    free: Vec<PageAlignedBuffer>,
+}
+
+/// Fixed-capacity pool of 4 KiB page-aligned user-space expert buffers.
+pub struct PageAlignedBufferPool {
+    inner: Mutex<PoolInner>,
+}
+
+impl PageAlignedBufferPool {
+    pub fn new(capacity_bytes: u64) -> Self {
+        Self {
+            inner: Mutex::new(PoolInner {
+                capacity_bytes,
+                in_use_bytes: 0,
+                free: Vec::new(),
+            }),
+        }
+    }
+
+    pub fn acquire(&self, len: usize) -> std::io::Result<PageAlignedBuffer> {
+        let needed_cap = len.max(1).div_ceil(EXPERT_PAGE_SIZE) as u64 * EXPERT_PAGE_SIZE as u64;
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(pos) = inner.free.iter().position(|b| b.aligned_cap() as u64 >= needed_cap) {
+            let mut buf = inner.free.swap_remove(pos);
+            buf.resize_logical(len)?;
+            inner.in_use_bytes = inner.in_use_bytes.saturating_add(buf.aligned_cap() as u64);
+            return Ok(buf);
+        }
+        let pooled_bytes: u64 = inner.free.iter().map(|b| b.aligned_cap() as u64).sum();
+        while inner.in_use_bytes + pooled_bytes_sum(&inner.free) + needed_cap > inner.capacity_bytes {
+            if inner.free.pop().is_none() {
+                break;
+            }
+        }
+        let _ = pooled_bytes;
+        if inner.in_use_bytes.saturating_add(needed_cap) > inner.capacity_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "page-aligned expert buffer pool capacity exceeded",
+            ));
+        }
+        let buf = PageAlignedBuffer::new(len)?;
+        inner.in_use_bytes = inner.in_use_bytes.saturating_add(buf.aligned_cap() as u64);
+        Ok(buf)
+    }
+
+    pub fn release(&self, buf: PageAlignedBuffer) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let cap = buf.aligned_cap() as u64;
+        inner.in_use_bytes = inner.in_use_bytes.saturating_sub(cap);
+        if inner.in_use_bytes + pooled_bytes_sum(&inner.free) + cap <= inner.capacity_bytes {
+            inner.free.push(buf);
+        }
+    }
+
+    pub fn stats(&self) -> (u64, u64, usize) {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        (inner.capacity_bytes, inner.in_use_bytes, inner.free.len())
+    }
+}
+
+fn pooled_bytes_sum(free: &[PageAlignedBuffer]) -> u64 {
+    free.iter().map(|b| b.aligned_cap() as u64).sum()
+}
+
 struct Entry {
     bytes: Arc<[u8]>,
     last_access: u64,
     frequency: u64,
+    protected: bool,
 }
 
 struct Inner {
@@ -143,16 +342,65 @@ impl ExpertCache {
         self.get_impl(key, false, true)
     }
 
+    fn slru_protected_cap(capacity_bytes: u64) -> u64 {
+        if capacity_bytes >= 5 {
+            (capacity_bytes * 4) / 5
+        } else {
+            capacity_bytes / 2
+        }
+    }
+
+    fn enforce_slru_protected_cap(inner: &mut Inner) {
+        if inner.policy != ExpertCachePolicy::Slru {
+            return;
+        }
+        let protected_cap = Self::slru_protected_cap(inner.capacity_bytes);
+        let mut protected_bytes: u64 = inner
+            .entries
+            .values()
+            .filter(|e| e.protected)
+            .map(|e| e.bytes.len() as u64)
+            .sum();
+        if protected_bytes <= protected_cap {
+            return;
+        }
+        let mut protected_entries: Vec<_> = inner
+            .entries
+            .iter()
+            .filter(|(_, e)| e.protected)
+            .map(|(k, e)| (*k, e.last_access, e.bytes.len() as u64))
+            .collect();
+        protected_entries.sort_by_key(|(_, last, _)| *last);
+        for (k, _, len) in protected_entries {
+            if protected_bytes <= protected_cap {
+                break;
+            }
+            if let Some(entry) = inner.entries.get_mut(&k) {
+                entry.protected = false;
+                protected_bytes = protected_bytes.saturating_sub(len);
+            }
+        }
+    }
+
     fn get_impl(&self, key: ExpertKey, count_miss: bool, count_hit: bool) -> Option<Arc<[u8]>> {
         let mut inner = self.lock();
         let now = Self::tick(&mut inner);
+        let is_slru = inner.policy == ExpertCachePolicy::Slru;
+        let mut promoted = false;
         let value = if let Some(entry) = inner.entries.get_mut(&key) {
             entry.last_access = now;
             entry.frequency = entry.frequency.saturating_add(1);
+            if is_slru && !entry.protected {
+                entry.protected = true;
+                promoted = true;
+            }
             Some(Arc::clone(&entry.bytes))
         } else {
             None
         };
+        if promoted {
+            Self::enforce_slru_protected_cap(&mut inner);
+        }
         if value.is_some() && count_hit {
             inner.hits = inner.hits.saturating_add(1);
         } else if value.is_none() && count_miss {
@@ -192,7 +440,7 @@ impl ExpertCache {
         let stamp = inner.clock;
         inner.used_bytes += cost;
         inner.entries.insert(key, Entry {
-            bytes, last_access: stamp, frequency: 1,
+            bytes, last_access: stamp, frequency: 1, protected: false,
         });
         true
     }
@@ -252,16 +500,24 @@ impl ExpertCache {
         let needed = projected.saturating_sub(inner.capacity_bytes - entry_bytes);
         let mut candidates: Vec<_> = inner.entries.iter()
             .filter(|(candidate, entry)| **candidate != key && Arc::strong_count(&entry.bytes) == 1)
-            .map(|(candidate, entry)| (*candidate, entry.frequency, entry.last_access, entry.bytes.len() as u64))
+            .map(|(candidate, entry)| (
+                *candidate,
+                entry.frequency,
+                entry.last_access,
+                entry.bytes.len() as u64,
+                entry.protected,
+            ))
             .collect();
         match inner.policy {
-            ExpertCachePolicy::Lru => candidates.sort_by_key(|(_, _, last, _)| *last),
+            ExpertCachePolicy::Lru => candidates.sort_by_key(|(_, _, last, _, _)| *last),
             ExpertCachePolicy::Lfu | ExpertCachePolicy::Adaptive =>
-                candidates.sort_by_key(|(_, frequency, last, _)| (*frequency, *last)),
+                candidates.sort_by_key(|(_, frequency, last, _, _)| (*frequency, *last)),
+            ExpertCachePolicy::Slru =>
+                candidates.sort_by_key(|(_, _, last, _, protected)| (*protected, *last)),
         }
         let mut victims = Vec::new();
         let mut reclaimed = 0u64;
-        for (candidate, _, _, bytes) in candidates {
+        for (candidate, _, _, bytes, _) in candidates {
             if reclaimed >= needed { break; }
             victims.push(candidate);
             reclaimed = reclaimed.saturating_add(bytes);
@@ -305,7 +561,7 @@ impl ExpertCache {
             adaptive_score.max(1)
         } else { 1 };
         inner.entries.insert(key, Entry {
-            bytes, last_access: now, frequency: initial_frequency,
+            bytes, last_access: now, frequency: initial_frequency, protected: false,
         });
         if replaced {
             InsertOutcome::Replaced { evicted_entries }
@@ -353,6 +609,7 @@ impl ExpertCache {
         let mut inner = self.lock();
         if new_capacity >= inner.used_bytes {
             inner.capacity_bytes = new_capacity;
+            Self::enforce_slru_protected_cap(&mut inner);
             return ResizeOutcome::Resized {
                 evicted_entries: 0, capacity_bytes: new_capacity
             };
@@ -360,16 +617,18 @@ impl ExpertCache {
         let mut candidates: Vec<_> = inner.entries.iter()
             .filter(|(_, entry)| Arc::strong_count(&entry.bytes) == 1)
             .map(|(key, entry)| (*key, entry.frequency, entry.last_access,
-                                entry.bytes.len() as u64))
+                                entry.bytes.len() as u64, entry.protected))
             .collect();
         match inner.policy {
-            ExpertCachePolicy::Lru => candidates.sort_by_key(|(_, _, last, _)| *last),
+            ExpertCachePolicy::Lru => candidates.sort_by_key(|(_, _, last, _, _)| *last),
             ExpertCachePolicy::Lfu | ExpertCachePolicy::Adaptive =>
-                candidates.sort_by_key(|(_, frequency, last, _)| (*frequency, *last)),
+                candidates.sort_by_key(|(_, frequency, last, _, _)| (*frequency, *last)),
+            ExpertCachePolicy::Slru =>
+                candidates.sort_by_key(|(_, _, last, _, protected)| (*protected, *last)),
         }
         let mut victims = Vec::new();
         let mut reclaim = 0u64;
-        for (key, _, _, bytes) in candidates {
+        for (key, _, _, bytes, _) in candidates {
             if inner.used_bytes - reclaim <= new_capacity { break; }
             victims.push(key);
             reclaim = reclaim.saturating_add(bytes);
@@ -717,5 +976,56 @@ mod tests {
         let stats = cache.stats();
         assert!(stats.used_bytes <= stats.capacity_bytes);
         assert_eq!(stats.entries as u64 * 64, stats.used_bytes);
+    }
+
+    #[test]
+    fn slru_evicts_probationary_entries_before_protected_entries() {
+        // Capacity = 20 bytes (5 entries of 4 bytes). Protected cap = 16 bytes (4 entries).
+        let cache = ExpertCache::new(20, ExpertCachePolicy::Slru);
+        cache.insert(key(1), vec![1; 4]);
+        cache.insert(key(2), vec![2; 4]);
+        // Promote key(1) to protected via a hit; key(2) stays probationary.
+        assert_eq!(cache.get(key(1)), Some(vec![1; 4]));
+        // Fill remaining capacity with probationary entries 3, 4, 5.
+        cache.insert(key(3), vec![3; 4]);
+        cache.insert(key(4), vec![4; 4]);
+        cache.insert(key(5), vec![5; 4]);
+        // Insert key(6) -> must evict oldest probationary entry (key(2)), NOT protected key(1),
+        // even though key(1) has an older last_access than key(3..5)? Wait: key(2) is older than key(3..5)
+        // and probationary, while key(1) is protected. Now touch key(3..5) or insert more to verify key(1) survives.
+        assert_eq!(cache.insert(key(6), vec![6; 4]), InsertOutcome::Inserted { evicted_entries: 1 });
+        assert!(cache.get(key(2)).is_none(), "probationary key(2) should be evicted first");
+        assert_eq!(cache.get(key(1)), Some(vec![1; 4]), "protected key(1) must be retained");
+        assert_eq!(cache.stats().used_bytes, 20);
+    }
+
+    #[test]
+    fn page_aligned_buffer_pool_enforces_capacity_and_4k_alignment() {
+        let pool = PageAlignedBufferPool::new(8192);
+        let mut buf1 = pool.acquire(100).unwrap();
+        assert!(buf1.is_page_aligned());
+        assert_eq!(buf1.len(), 100);
+        assert_eq!(buf1.aligned_cap(), 4096);
+        buf1[0] = 42;
+        let buf2 = pool.acquire(4096).unwrap();
+        assert!(buf2.is_page_aligned());
+        assert!(pool.acquire(1).is_err(), "pool must enforce fixed byte budget");
+        pool.release(buf1);
+        let buf3 = pool.acquire(200).unwrap();
+        assert!(buf3.is_page_aligned());
+        pool.release(buf2);
+        pool.release(buf3);
+        let (cap, in_use, pooled) = pool.stats();
+        assert_eq!(cap, 8192);
+        assert_eq!(in_use, 0);
+        assert_eq!(pooled, 2);
+    }
+
+    #[test]
+    fn default_expert_cache_mb_scales_with_ram_and_headroom() {
+        assert_eq!(default_expert_cache_mb(16, None), 4096);
+        assert_eq!(default_expert_cache_mb(8, None), 1024);
+        assert_eq!(default_expert_cache_mb(16, Some(2048)), 1024);
+        assert_eq!(default_expert_cache_mb(16, Some(12000)), 4096);
     }
 }

@@ -67,6 +67,13 @@ impl SystemProfile {
         fresh
     }
 
+    /// Safe default MoE expert cache budget in MiB, scaled to `ram_gb` and
+    /// clamped to available RAM headroom on Linux.
+    pub fn default_expert_cache_mb(&self) -> u64 {
+        let avail_mb = read_available_ram_mb();
+        kiln_mem::default_expert_cache_mb(self.ram_gb, avail_mb)
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let path = profile_path();
         if let Some(parent) = path.parent() {
@@ -199,6 +206,27 @@ fn effective_ram_gb(meminfo: &str, cap: Option<u64>) -> Option<u32> {
 fn read_ram_gb() -> Option<u32> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     effective_ram_gb(&text, effective_memory_limit())
+}
+
+fn read_available_ram_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|line| line.starts_with("MemAvailable:"))?;
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() != 3 || fields[2] != "kB" {
+            return None;
+        }
+        let kib = fields[1].parse::<u64>().ok()?;
+        let host_avail_bytes = kib.checked_mul(1024)?;
+        let cap = effective_memory_limit();
+        let avail_bytes = cap.map_or(host_avail_bytes, |limit| host_avail_bytes.min(limit));
+        Some(avail_bytes / (1024 * 1024))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 fn classify(cores: u32, ram_gb: u32) -> Tier {

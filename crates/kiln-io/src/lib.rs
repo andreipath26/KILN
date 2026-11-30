@@ -46,7 +46,10 @@ pub mod guarded_expert_loader;
 pub use guarded_expert_loader::{GuardedExpertLoader, RoutedExpertLoad};
 
 pub mod async_expert_prefetch;
-pub use async_expert_prefetch::{AsyncExpertPrefetch, AsyncExpertStats, ExpertReadCompletion, SubmitResult};
+pub use async_expert_prefetch::{
+    select_top_k_from_logits, AsyncExpertPrefetch, AsyncExpertStats, ExpertReadCompletion,
+    SubmitResult,
+};
 
 pub mod async_guarded_coordinator;
 pub use async_guarded_coordinator::AsyncGuardedExpertCoordinator;
