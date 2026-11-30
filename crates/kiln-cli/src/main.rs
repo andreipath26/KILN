@@ -400,6 +400,9 @@ enum Commands {
         /// Bounded user-space MoE expert cache size in MiB (defaults to safe RAM headroom).
         #[arg(long)]
         expert_cache_mb: Option<u64>,
+        /// Emit telemetry as JSON when session ends.
+        #[arg(long)]
+        json: bool,
     },
     /// Private persistent worker for the UI; launched through validated stream mode.
     #[command(hide = true)]
@@ -1279,8 +1282,7 @@ async fn main() {
                 }
             }
         }
-        Commands::Run { model, max_tokens, keep_context, native_greedy, force_ffi_sampler, spec_type, lazy_moe_experts, expert_cache_mb } => {
-            let _ = expert_cache_mb;
+        Commands::Run { model, max_tokens, keep_context, native_greedy, force_ffi_sampler, spec_type, lazy_moe_experts, expert_cache_mb, json } => {
             if max_tokens == 0 {
                 eprintln!("run: --max-tokens must be at least 1");
                 std::process::exit(2);
@@ -1308,6 +1310,8 @@ async fn main() {
                 &selected_model, max_tokens, keep_context, use_native_greedy,
                 spec_type.as_deref() == Some("ngram-mod"),
                 lazy_moe_experts,
+                expert_cache_mb,
+                json,
             ) {
                 eprintln!("run: {}", error);
                 std::process::exit(1);
@@ -1445,7 +1449,11 @@ async fn main() {
                 std::process::exit(2);
             }
             let mut dispatcher = RuntimeDispatcher::new();
-            dispatcher.register(Box::new(LlamaCppBackend::new()));
+            let mut backend = LlamaCppBackend::new();
+            if lazy_moe_experts {
+                backend.set_expert_cache_capacity_bytes(effective_expert_cache_mb * 1024 * 1024);
+            }
+            dispatcher.register(Box::new(backend));
 
             let memory_before_load = process_memory_kib();
             let io_before_load = process_io_bytes();
@@ -1664,6 +1672,14 @@ async fn main() {
                         run["decode_tokens_per_second"].as_f64().unwrap_or(0.0),
                         run["prompt_tokens"].as_u64().unwrap_or(0),
                         run["generated_tokens"].as_u64().unwrap_or(0));
+                }
+                if lazy_moe_experts {
+                    println!();
+                    println!("  MoE expert cache: hits={}, misses={}, async_bytes={}, stall_ms={:.2}",
+                        expert_cache_telemetry.expert_cache_hits,
+                        expert_cache_telemetry.expert_cache_misses,
+                        expert_cache_telemetry.bytes_read_async,
+                        expert_cache_telemetry.stall_ms);
                 }
             }
         },
@@ -1984,11 +2000,11 @@ mod cli_tests {
     #[test]
     fn expert_cache_mb_flag_is_parsed_on_bench_and_run() {
         let bench_default = Cli::try_parse_from(["kiln", "bench", "model.gguf"]).unwrap();
-        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, .. }));
-        let bench_set = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--expert-cache-mb", "4096"]).unwrap();
-        assert!(matches!(bench_set.command, Commands::Bench { expert_cache_mb: Some(4096), .. }));
-        let run_set = Cli::try_parse_from(["kiln", "run", "model.gguf", "--expert-cache-mb", "2048"]).unwrap();
-        assert!(matches!(run_set.command, Commands::Run { expert_cache_mb: Some(2048), .. }));
+        assert!(matches!(bench_default.command, Commands::Bench { expert_cache_mb: None, lazy_moe_experts: false, json: false, .. }));
+        let bench_set = Cli::try_parse_from(["kiln", "bench", "model.gguf", "--expert-cache-mb", "4096", "--lazy-moe-experts", "--json"]).unwrap();
+        assert!(matches!(bench_set.command, Commands::Bench { expert_cache_mb: Some(4096), lazy_moe_experts: true, json: true, .. }));
+        let run_set = Cli::try_parse_from(["kiln", "run", "model.gguf", "--expert-cache-mb", "2048", "--lazy-moe-experts", "--json"]).unwrap();
+        assert!(matches!(run_set.command, Commands::Run { expert_cache_mb: Some(2048), lazy_moe_experts: true, json: true, .. }));
     }
 }
 
@@ -2139,14 +2155,28 @@ mod interactive_kv_tests {
 }
 
 /// Run a real interactive text session using the runtime dispatcher.
-fn run_interactive(model: &str, max_tokens: usize, keep_context: bool, native_greedy: bool, speculative: bool, lazy_moe_experts: bool) -> Result<(), String> {
+fn run_interactive(
+    model: &str,
+    max_tokens: usize,
+    keep_context: bool,
+    native_greedy: bool,
+    speculative: bool,
+    lazy_moe_experts: bool,
+    expert_cache_mb: Option<u64>,
+    json: bool,
+) -> Result<(), String> {
     use kiln_core::chat::{Sampler, SamplingStrategy};
     use kiln_runtime::{draft_ngram, LlamaCppBackend, NgramDraftConfig, RuntimeDispatcher, RuntimeOp, RuntimeResult, SystemProfile};
     use std::io::{self, Write};
 
     let profile = SystemProfile::load_or_probe();
+    let effective_cache_mb = expert_cache_mb.unwrap_or_else(|| profile.default_expert_cache_mb());
     let mut dispatcher = RuntimeDispatcher::new();
-    dispatcher.register(Box::new(LlamaCppBackend::new()));
+    let mut backend = LlamaCppBackend::new();
+    if lazy_moe_experts {
+        backend.set_expert_cache_capacity_bytes(effective_cache_mb * 1024 * 1024);
+    }
+    dispatcher.register(Box::new(backend));
     dispatcher.dispatch(RuntimeOp::Load {
         path: std::path::PathBuf::from(model),
         n_ctx: profile.n_ctx,
@@ -2379,6 +2409,31 @@ fn run_interactive(model: &str, max_tokens: usize, keep_context: bool, native_gr
                     else { accepted_draft_tokens as f64 * 100.0 / proposed_draft_tokens as f64 },
                 generated as f64 / elapsed);
         }
+    }
+    let expert_cache_telemetry = match dispatcher.dispatch(RuntimeOp::MoECacheTelemetry) {
+        Ok(RuntimeResult::MoECacheTelemetry(t)) => t,
+        _ => Default::default(),
+    };
+    if json {
+        let stats = serde_json::json!({
+            "model": model,
+            "lazy_moe_experts": lazy_moe_experts,
+            "expert_cache_mb": effective_cache_mb,
+            "expert_cache_hits": expert_cache_telemetry.expert_cache_hits,
+            "expert_cache_misses": expert_cache_telemetry.expert_cache_misses,
+            "bytes_read_async": expert_cache_telemetry.bytes_read_async,
+            "stall_ms": expert_cache_telemetry.stall_ms,
+        });
+        println!("{}", serde_json::to_string_pretty(&stats).unwrap_or_else(|_| stats.to_string()));
+    } else if lazy_moe_experts {
+        eprintln!(
+            "[moe expert cache: {} MiB, hits={}, misses={}, async_read={} B, stall={:.2} ms]",
+            effective_cache_mb,
+            expert_cache_telemetry.expert_cache_hits,
+            expert_cache_telemetry.expert_cache_misses,
+            expert_cache_telemetry.bytes_read_async,
+            expert_cache_telemetry.stall_ms
+        );
     }
     dispatcher.dispatch(RuntimeOp::Unload)
         .map_err(|e| format!("model unload failed: {}", e))?;

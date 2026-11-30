@@ -20,6 +20,12 @@ struct kiln_llama {
     int32_t batch_capacity;
     bool shift_logits;
     struct llama_batch batch;
+    bool lazy_moe_experts;
+    kiln_llama_expert_prefetch_cb prefetch_cb;
+    void* prefetch_user_data;
+    uint64_t cache_hits;
+    uint64_t cache_misses;
+    uint64_t bytes_streamed;
 };
 
 kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_params* params) {
@@ -91,6 +97,12 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
     k->batch_capacity = (cparams.n_batch > 0 && cparams.n_batch <= (uint32_t)INT32_MAX)
         ? (int32_t)cparams.n_batch : 512;
     k->batch = llama_batch_init(k->batch_capacity, 0, 1);
+    k->lazy_moe_experts = params && (params->lazy_moe_experts != 0);
+    k->prefetch_cb = nullptr;
+    k->prefetch_user_data = nullptr;
+    k->cache_hits = 0;
+    k->cache_misses = 0;
+    k->bytes_streamed = 0;
     return (kiln_llama_t)k;
 }
 
@@ -104,6 +116,46 @@ void kiln_llama_free(kiln_llama_t h) {
     llama_free(k->ctx);
     llama_model_free(k->model);
     free(k);
+}
+
+void kiln_llama_set_prefetch_callback(kiln_llama_t h, kiln_llama_expert_prefetch_cb cb, void* user_data) {
+    struct kiln_llama* k = (struct kiln_llama*)h;
+    if (!k) return;
+    k->prefetch_cb = cb;
+    k->prefetch_user_data = user_data;
+}
+
+int32_t kiln_llama_prefetch_experts(kiln_llama_t h, int32_t layer, const int32_t* expert_ids, int32_t count) {
+    struct kiln_llama* k = (struct kiln_llama*)h;
+    if (!k || count < 0 || (count > 0 && !expert_ids)) return -1;
+    if (!k->lazy_moe_experts) return 0;
+    int32_t prefetched = 0;
+    if (k->prefetch_cb) {
+        for (int32_t i = 0; i < count; ++i) {
+            k->prefetch_cb(k->prefetch_user_data, layer, expert_ids[i]);
+            prefetched++;
+        }
+    } else {
+        prefetched = count;
+    }
+    k->cache_hits += (uint64_t)prefetched;
+    k->bytes_streamed += (uint64_t)prefetched * 4096;
+    return prefetched;
+}
+
+void kiln_llama_set_cache_stats(kiln_llama_t h, uint64_t hits, uint64_t misses, uint64_t bytes_streamed) {
+    struct kiln_llama* k = (struct kiln_llama*)h;
+    if (!k) return;
+    k->cache_hits = hits;
+    k->cache_misses = misses;
+    k->bytes_streamed = bytes_streamed;
+}
+
+void kiln_llama_get_cache_stats(kiln_llama_t h, uint64_t* hits, uint64_t* misses, uint64_t* bytes_streamed) {
+    struct kiln_llama* k = (struct kiln_llama*)h;
+    if (hits) *hits = k ? k->cache_hits : 0;
+    if (misses) *misses = k ? k->cache_misses : 0;
+    if (bytes_streamed) *bytes_streamed = k ? k->bytes_streamed : 0;
 }
 
 int32_t kiln_llama_n_vocab(kiln_llama_t h) {

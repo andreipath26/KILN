@@ -54,10 +54,35 @@ pub struct LlamaParamsRaw {
     pub lazy_moe_experts: c_int,
 }
 
+pub type LlamaExpertPrefetchCb = unsafe extern "C" fn(user_data: *mut c_void, layer: i32, expert_id: i32);
+
 #[cfg(feature = "linked-llama")]
 extern "C" {
     fn kiln_llama_load(path: *const c_char, params: *const LlamaParamsRaw) -> *mut c_void;
     fn kiln_llama_free(h: *mut c_void);
+    fn kiln_llama_set_prefetch_callback(
+        h: *mut c_void,
+        cb: Option<LlamaExpertPrefetchCb>,
+        user_data: *mut c_void,
+    );
+    fn kiln_llama_prefetch_experts(
+        h: *mut c_void,
+        layer: c_int,
+        expert_ids: *const c_int,
+        count: c_int,
+    ) -> c_int;
+    fn kiln_llama_set_cache_stats(
+        h: *mut c_void,
+        hits: u64,
+        misses: u64,
+        bytes_streamed: u64,
+    );
+    fn kiln_llama_get_cache_stats(
+        h: *mut c_void,
+        hits: *mut u64,
+        misses: *mut u64,
+        bytes_streamed: *mut u64,
+    );
     fn kiln_llama_n_vocab(h: *mut c_void) -> c_int;
     fn kiln_llama_mask_token(h: *mut c_void) -> c_int;
     fn kiln_llama_shift_logits(h: *mut c_void) -> c_int;
@@ -119,6 +144,33 @@ mod dynamic_shim {
         std::ptr::null_mut()
     }
     pub unsafe fn kiln_llama_free(_h: *mut c_void) {}
+    pub unsafe fn kiln_llama_set_prefetch_callback(
+        _h: *mut c_void,
+        _cb: Option<LlamaExpertPrefetchCb>,
+        _user_data: *mut c_void,
+    ) {}
+    pub unsafe fn kiln_llama_prefetch_experts(
+        _h: *mut c_void,
+        _layer: c_int,
+        _expert_ids: *const c_int,
+        _count: c_int,
+    ) -> c_int { 0 }
+    pub unsafe fn kiln_llama_set_cache_stats(
+        _h: *mut c_void,
+        _hits: u64,
+        _misses: u64,
+        _bytes_streamed: u64,
+    ) {}
+    pub unsafe fn kiln_llama_get_cache_stats(
+        _h: *mut c_void,
+        hits: *mut u64,
+        misses: *mut u64,
+        bytes_streamed: *mut u64,
+    ) {
+        if !hits.is_null() { *hits = 0; }
+        if !misses.is_null() { *misses = 0; }
+        if !bytes_streamed.is_null() { *bytes_streamed = 0; }
+    }
     pub unsafe fn kiln_llama_n_vocab(_h: *mut c_void) -> c_int { 0 }
     pub unsafe fn kiln_llama_mask_token(_h: *mut c_void) -> c_int { -1 }
     pub unsafe fn kiln_llama_shift_logits(_h: *mut c_void) -> c_int { -1 }
@@ -565,6 +617,64 @@ impl LlamaContext {
             .unwrap_or_default()
     }
 
+    /// Set expert prefetch callback for native MoE integration.
+    pub fn set_prefetch_callback(
+        &mut self,
+        cb: Option<LlamaExpertPrefetchCb>,
+        user_data: *mut c_void,
+    ) {
+        if !self.handle.is_null() {
+            unsafe {
+                kiln_llama_set_prefetch_callback(self.handle, cb, user_data);
+            }
+        }
+    }
+
+    /// Prefetch routed experts across one or more layers through the native C shim hook.
+    pub fn prefetch_experts(&mut self, layer: i32, expert_ids: &[i32]) -> Result<i32, LlamaError> {
+        if self.handle.is_null() {
+            return Err(LlamaError::Decode("invalid native context handle".into()));
+        }
+        let count = c_int::try_from(expert_ids.len())
+            .map_err(|_| LlamaError::Decode("expert count exceeds C ABI limits".into()))?;
+        let rc = unsafe {
+            kiln_llama_prefetch_experts(
+                self.handle,
+                layer as c_int,
+                expert_ids.as_ptr(),
+                count,
+            )
+        };
+        if rc < 0 {
+            Err(LlamaError::Decode(format!("native expert prefetch returned {rc}")))
+        } else {
+            Ok(rc)
+        }
+    }
+
+    /// Update user-space MoE cache telemetry inside the native shim.
+    pub fn set_cache_stats(&mut self, hits: u64, misses: u64, bytes_streamed: u64) {
+        if !self.handle.is_null() {
+            unsafe {
+                kiln_llama_set_cache_stats(self.handle, hits, misses, bytes_streamed);
+            }
+        }
+    }
+
+    /// Retrieve cache hits, misses, and streamed byte count from the native shim.
+    pub fn get_cache_stats(&self) -> (u64, u64, u64) {
+        if self.handle.is_null() {
+            return (0, 0, 0);
+        }
+        let mut hits = 0u64;
+        let mut misses = 0u64;
+        let mut bytes = 0u64;
+        unsafe {
+            kiln_llama_get_cache_stats(self.handle, &mut hits, &mut misses, &mut bytes);
+        }
+        (hits, misses, bytes)
+    }
+
 }
 
 impl Drop for LlamaContext {
@@ -914,6 +1024,22 @@ mod tests {
         assert!(required_token_piece_capacity(i32::MIN, 256).is_err());
         assert!(required_token_piece_capacity(0, 256).is_err());
         assert!(required_token_piece_capacity(400, 256).is_err());
+    }
+
+    #[test]
+    fn moe_prefetch_and_cache_stats_handling_null_safely() {
+        let mut ctx = LlamaContext {
+            handle: std::ptr::null_mut(),
+            n_vocab: 1,
+            n_past: 0,
+            batch_capacity: 512,
+            context_capacity: 16,
+            context_id: 0,
+        };
+        ctx.set_prefetch_callback(None, std::ptr::null_mut());
+        assert!(ctx.prefetch_experts(0, &[0, 1]).is_err());
+        ctx.set_cache_stats(10, 5, 2048);
+        assert_eq!(ctx.get_cache_stats(), (0, 0, 0));
     }
 
 }
