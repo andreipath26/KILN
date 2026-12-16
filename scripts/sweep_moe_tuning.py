@@ -78,7 +78,13 @@ def run_digests(payload: dict[str, Any]) -> list[str] | None:
     runs = payload.get("runs")
     if not isinstance(runs, list) or not runs:
         return None
-    digests = [run.get("token_ids_sha256") if isinstance(run, dict) else None for run in runs]
+    # KILN's bench JSON names the digest by its encoding. Accept the concise
+    # alias too so saved reports from earlier prototypes remain readable.
+    digests = [
+        (run.get("token_ids_sha256_le_i32") or run.get("token_ids_sha256"))
+        if isinstance(run, dict) else None
+        for run in runs
+    ]
     for digest in digests:
         if not isinstance(digest, str) or len(digest) != 64:
             return None
