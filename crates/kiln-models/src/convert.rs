@@ -74,8 +74,65 @@ fn dequant_tensor(bytes: &[u8], dtype: GgufType, numel: usize) -> Result<Vec<f32
     }
 }
 
-fn pack_ternary(trits: &[f32]) -> Vec<u8> {
-    kiln_kernels::pack(trits)
+// Pack one row into GGML's standard TQ1_0 super-block layout. This is
+// deliberately separate from KILN's compact internal trit stream: GGML's
+// on-disk block stores 240 values in base-3 qs bytes, 16 in qh bytes, then
+// a half-precision scale (54 bytes total per 256 weights).
+fn pack_tq1_0(trits: &[f32]) -> Result<Vec<u8>, GgufError> {
+    const BLOCK: usize = 256;
+    if trits.len() % BLOCK != 0 {
+        return Err(GgufError::Tensor(format!(
+            "TQ1_0 requires each tensor row width to be a multiple of {BLOCK}"
+        )));
+    }
+
+    fn code(value: f32, inv_scale: f32) -> u8 {
+        (value.mul_add(inv_scale, 0.0).round() as i32 + 1).clamp(0, 2) as u8
+    }
+    fn pack_five(codes: impl IntoIterator<Item = u8>) -> u8 {
+        let mut value = 0u16;
+        for code in codes {
+            value = value * 3 + code as u16;
+        }
+        ((value * 256 + 242) / 243) as u8
+    }
+
+    let mut out = Vec::with_capacity((trits.len() / BLOCK) * 54);
+    for block in trits.chunks_exact(BLOCK) {
+        let scale = block.iter().fold(0.0f32, |max, value| max.max(value.abs()));
+        let inv_scale = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+        let mut qs = Vec::with_capacity(48);
+        for start in (0..160).step_by(32) {
+            for lane in 0..32 {
+                qs.push(pack_five((0..5).map(|n| code(block[start + lane + n * 32], inv_scale))));
+            }
+        }
+        for start in (160..240).step_by(16) {
+            for lane in 0..16 {
+                qs.push(pack_five((0..5).map(|n| code(block[start + lane + n * 16], inv_scale))));
+            }
+        }
+        debug_assert_eq!(qs.len(), 48);
+        out.extend_from_slice(&qs);
+
+        let mut qh = Vec::with_capacity(4);
+        for group in 0..4 {
+            let mut value = 0u16;
+            for lane in 0..4 {
+                value = value * 3 + code(block[240 + group + lane * 4], inv_scale) as u16;
+            }
+            // qh uses the same five-trit byte representation, with a zero
+            // fifth trit as the least significant digit.
+            value *= 3;
+            qh.push(((value * 256 + 242) / 243) as u8);
+        }
+        out.extend_from_slice(&qh);
+        // Input values are ternarized to -1, 0, or 1, so the scale is
+        // exactly either 0 or 1, both exactly representable in fp16.
+        let scale_half = if scale == 0.0 { 0u16 } else { 0x3c00u16 };
+        out.extend_from_slice(&scale_half.to_le_bytes());
+    }
+    Ok(out)
 }
 
 pub fn convert_to_tq1_0(input: &Path, output: &Path) -> Result<u64, GgufError> {
@@ -112,9 +169,18 @@ pub fn convert_to_tq1_0(input: &Path, output: &Path) -> Result<u64, GgufError> {
                 || t.name.contains(".ffn_up.")
                 || t.name.contains(".ffn_down."));
         if ternarize_this {
+            let width = usize::try_from(*t.shape.first().ok_or_else(|| {
+                GgufError::Tensor(format!("tensor {} has no dimensions", t.name))
+            })?).map_err(|_| GgufError::Tensor(format!("tensor {} width exceeds addressable memory", t.name)))?;
+            if width % 256 != 0 {
+                return Err(GgufError::Tensor(format!(
+                    "cannot convert {} to TQ1_0: row width {} is not a multiple of 256",
+                    t.name, width
+                )));
+            }
             let f32s = dequant_tensor(src_bytes, t.dtype, numel)?;
             let trits: Vec<f32> = f32s.iter().map(|&v| ternarize(v)).collect();
-            let packed = pack_ternary(&trits);
+            let packed = pack_tq1_0(&trits)?;
             let info = GgufTensorInfo {
                 name: t.name.clone(),
                 shape: t.shape.clone(),
