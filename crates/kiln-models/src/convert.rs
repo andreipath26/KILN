@@ -102,15 +102,11 @@ fn pack_tq1_0(trits: &[f32]) -> Result<Vec<u8>, GgufError> {
         let scale = block.iter().fold(0.0f32, |max, value| max.max(value.abs()));
         let inv_scale = if scale > 0.0 { 1.0 / scale } else { 0.0 };
         let mut qs = Vec::with_capacity(48);
-        for start in (0..160).step_by(32) {
-            for lane in 0..32 {
-                qs.push(pack_five((0..5).map(|n| code(block[start + lane + n * 32], inv_scale))));
-            }
+        for lane in 0..32 {
+            qs.push(pack_five((0..5).map(|n| code(block[lane + n * 32], inv_scale))));
         }
-        for start in (160..240).step_by(16) {
-            for lane in 0..16 {
-                qs.push(pack_five((0..5).map(|n| code(block[start + lane + n * 16], inv_scale))));
-            }
+        for lane in 0..16 {
+            qs.push(pack_five((0..5).map(|n| code(block[160 + lane + n * 16], inv_scale))));
         }
         debug_assert_eq!(qs.len(), 48);
         out.extend_from_slice(&qs);
