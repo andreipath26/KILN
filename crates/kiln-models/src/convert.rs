@@ -203,3 +203,35 @@ pub fn convert_to_tq1_0(input: &Path, output: &Path) -> Result<u64, GgufError> {
     write_gguf(output, &metadata, &out_tensors)?;
     Ok(num_tensors as u64)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_tq1_0_packs_a_256_weight_block() {
+        let cases = [
+            (vec![-1.0; 256], 0u8, 0x3c00u16),
+            (vec![0.0; 256], 128u8, 0u16),
+            (vec![1.0; 256], 255u8, 0x3c00u16),
+        ];
+        for (trits, expected_qs, expected_scale) in cases {
+            let packed = pack_tq1_0(&trits).unwrap();
+            assert_eq!(packed.len(), 54);
+            assert!(packed[..48].iter().all(|byte| *byte == expected_qs));
+            assert_eq!(u16::from_le_bytes([packed[52], packed[53]]), expected_scale);
+            if expected_qs == 0 {
+                assert!(packed[48..52].iter().all(|byte| *byte == 0));
+            }
+        }
+        let zeros = pack_tq1_0(&vec![0.0; 256]).unwrap();
+        assert!(zeros[48..52].iter().all(|byte| *byte == 127));
+    }
+
+    #[test]
+    fn standard_tq1_0_rejects_non_block_aligned_rows() {
+        let error = pack_tq1_0(&vec![0.0; 255]).unwrap_err();
+        assert!(error.to_string().contains("multiple of 256"));
+    }
+}
