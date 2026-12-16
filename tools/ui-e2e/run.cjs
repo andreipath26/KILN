@@ -213,6 +213,26 @@ async function main() {
     assert.equal(await page.locator(".message.user").count(), 1);
 
     await page.getByRole("tab", { name: "Models" }).click();
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to Models must hide the Chat panel");
+    assert.equal(await page.locator("#panel-models").isVisible(), true,
+      "switching to Models must show the Models panel");
+    await page.getByRole("tab", { name: "Activity" }).click();
+    assert.equal(await page.locator("#panel-activity").isVisible(), true,
+      "switching to Activity must show the Activity panel");
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to Activity must hide the Chat panel");
+    await page.getByRole("tab", { name: "System details" }).click();
+    assert.equal(await page.locator("#panel-advanced").isVisible(), true,
+      "switching to System details must show the details panel");
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to System details must hide the Chat panel");
+    await page.locator("#active-model-chip").click();
+    assert.equal(await page.getByRole("tab", { name: "Models" }).getAttribute("aria-selected"), "true",
+      "the top model selector must open Models");
+    assert.equal(await page.locator("#panel-models").isVisible(), true,
+      "the top model selector must show the Models panel");
+
     // Only the verified eligible MoE fixture offers the experimental action.
     assert.equal(await page.getByRole("button", {name:"Try streaming"}).count(),1);
     await page.locator("#model-search-query").fill("tiny model");
