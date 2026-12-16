@@ -226,6 +226,34 @@ mod tests {
     }
 
     #[test]
+    fn standard_tq1_0_round_trips_interleaved_trits_like_ggml() {
+        let trits: Vec<f32> = (0..256).map(|index| (index % 3) as f32 - 1.0).collect();
+        let packed = pack_tq1_0(&trits).unwrap();
+        let powers = [1u16, 3, 9, 27, 81];
+        let mut decoded = vec![0.0f32; 256];
+
+        for n in 0..5 {
+            for lane in 0..32 {
+                let q = packed[lane] as u16 * powers[n];
+                decoded[lane + n * 32] = (((q * 3) >> 8) as i32 - 1) as f32;
+            }
+        }
+        for n in 0..5 {
+            for lane in 0..16 {
+                let q = packed[32 + lane] as u16 * powers[n];
+                decoded[160 + lane + n * 16] = (((q * 3) >> 8) as i32 - 1) as f32;
+            }
+        }
+        for n in 0..4 {
+            for lane in 0..4 {
+                let q = packed[48 + lane] as u16 * powers[n];
+                decoded[240 + n * 4 + lane] = (((q * 3) >> 8) as i32 - 1) as f32;
+            }
+        }
+        assert_eq!(decoded, trits);
+    }
+
+    #[test]
     fn standard_tq1_0_rejects_non_block_aligned_rows() {
         let error = pack_tq1_0(&vec![0.0; 255]).unwrap_err();
         assert!(error.to_string().contains("multiple of 256"));
