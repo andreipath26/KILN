@@ -62,6 +62,11 @@ jobs:
           python3 -m unittest scripts.test_kiln_measure -v
           python3 -m unittest scripts.test_capture_direct_gguf_expert_io -v
 
+      - name: Test low-memory MoE tuning sweep
+        run: |
+          python3 -m py_compile scripts/sweep_moe_tuning.py
+          python3 -m unittest scripts.test_sweep_moe_tuning -v
+
       - name: Test cross-phase Tier 0 qualification capture
         run: |
           python3 -m py_compile scripts/run_tier0_qualification.py
@@ -920,6 +925,28 @@ jobs:
               assert row["hits"]+row["misses"]==report["cache_demand_events"]
           assert report["trace_events"]>=report["cache_demand_events"]
           print("Real router trace replayed through bounded LRU/LFU/adaptive policies")
+          PY
+
+      - name: Smoke-test the tuning sweep on the real MoE fixture
+        env:
+          KILN_MODELS_DIR: ${{ runner.temp }}/kiln-models
+        run: |
+          MODEL="$KILN_MODELS_DIR/mradermacher--tiny-random-granite-moe-GGUF/tiny-random-granite-moe.Q4_K_M.gguf"
+          python3 scripts/sweep_moe_tuning.py \
+            --model "$MODEL" --kiln-bin target/debug/kiln \
+            --out "$RUNNER_TEMP/moe-tuning-sweep-smoke" \
+            --threads 2 --cache-mib 0,8 --contexts 512 \
+            --tokens 4 --runs 1 --warmup 0 --batch 16 --ubatch 8
+          python3 - "$RUNNER_TEMP/moe-tuning-sweep-smoke/summary.json" <<'PY'
+          import json,sys
+          report=json.load(open(sys.argv[1],encoding="utf-8"))
+          assert report["status"] == "pass", report["status"]
+          assert report["configuration_count"] == 2
+          rows=report["results"]
+          assert [row["cache_mib"] for row in rows] == [0,8]
+          assert rows[0]["token_parity_vs_first_configuration"] == "baseline"
+          assert rows[1]["token_parity_vs_first_configuration"] == "pass"
+          print("Exact-output cache-size sweep passed on the real CI MoE GGUF fixture")
           PY
 
       - name: Run the one-command measurement suite on the real MoE fixture
