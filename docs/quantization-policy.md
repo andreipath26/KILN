@@ -14,7 +14,7 @@ KILN should retain compatibility with widely used GGUF formats while developing 
 |---|---|---|
 | GGUF container | The repository has GGUF discovery and structural validation. | Structural validation only; it does not certify architecture or runtime compatibility. |
 | Q4_K | README records a historical Qwen2.5-1.5B Q4_K run on the Dell Latitude 7490. | This is a historical model-level result, not a current-head benchmark or universal Q4_K support guarantee. |
-| TQ1_0 | The repository and roadmap record a native ternary path; current GGML type is 34 and packing is five trits per byte. | Identify the format/path as implemented; performance and quality claims still require their specific gates. |
+| TQ1_0 | GGML type 34 uses 256-weight blocks: 48 base-3 `qs` bytes, 4 base-3 `qh` bytes, and a 16-bit scale (54 bytes total). KILN's compact internal trit stream is a separate format and must not be written as GGUF TQ1_0. | Claim standard TQ1_0 only for files using the GGML block layout; performance and quality still require their specific gates. |
 | Other GGUF tensor types | Support depends on the pinned parser, tensor operations, and backend path. | Do not claim broad support without a verified support matrix and model-level evidence. |
 
 The roadmap records measured and historical results with their conditions. Re-run the pinned Phase 3.5 benchmark before using old rates as current performance.
