@@ -235,19 +235,19 @@ mod tests {
         for n in 0..5 {
             for lane in 0..32 {
                 let q = packed[lane] as u16 * powers[n];
-                decoded[lane + n * 32] = (((q * 3) >> 8) as i32 - 1) as f32;
+                decoded[lane + n * 32] = ((((q * 3) >> 8) % 3) as i32 - 1) as f32;
             }
         }
         for n in 0..5 {
             for lane in 0..16 {
                 let q = packed[32 + lane] as u16 * powers[n];
-                decoded[160 + lane + n * 16] = (((q * 3) >> 8) as i32 - 1) as f32;
+                decoded[160 + lane + n * 16] = ((((q * 3) >> 8) % 3) as i32 - 1) as f32;
             }
         }
         for n in 0..4 {
             for lane in 0..4 {
                 let q = packed[48 + lane] as u16 * powers[n];
-                decoded[240 + n * 4 + lane] = (((q * 3) >> 8) as i32 - 1) as f32;
+                decoded[240 + n * 4 + lane] = ((((q * 3) >> 8) % 3) as i32 - 1) as f32;
             }
         }
         assert_eq!(decoded, trits);
