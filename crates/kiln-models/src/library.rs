@@ -133,6 +133,16 @@ fn collect_files(root: &Path, depth: usize, visited: &mut usize, seen: &mut Hash
         let path = entry.path();
         let Ok(meta) = fs::metadata(&path) else { continue; };
         if meta.is_dir() {
+            // Hugging Face cache blobs are content-addressed and lack the
+            // model/shard filename. Discover their snapshot symlinks instead
+            // so split identity is retained and blobs are not listed as
+            // standalone models.
+            let is_hf_blob_store = path.file_name().and_then(|name| name.to_str()) == Some("blobs")
+                && path.parent().and_then(Path::file_name).and_then(|name| name.to_str())
+                    .map(|name| name.starts_with("models--")).unwrap_or(false);
+            if is_hf_blob_store {
+                continue;
+            }
             // Do not follow directory symlinks; this prevents loops and duplicate full-tree scans.
             if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 collect_files(&path, depth + 1, visited, seen, aliases, out);
