@@ -143,12 +143,12 @@ fn collect_files(root: &Path, depth: usize, visited: &mut usize, seen: &mut Hash
             // Ollama stores GGUF weights as extensionless content-addressed blobs.
             if looks_like_gguf || has_gguf_magic(&path) {
                 let hf_name = huggingface_snapshot_name(&path);
-                let canonical = fs::canonicalize(&path).unwrap_or(path);
+                let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if let Some(name) = hf_name {
                     let names = aliases.entry(canonical.clone()).or_default();
                     if !names.contains(&name) { names.push(name); }
                 }
-                if seen.insert(canonical.clone()) { out.push(canonical); }
+                if seen.insert(canonical) { out.push(path); }
             }
         }
     }
@@ -330,8 +330,8 @@ pub fn discover_models(extra_roots: &[PathBuf]) -> Vec<LocalModel> {
                 collect_files(&canonical, 0, &mut visited, &mut seen, &mut hf_aliases, &mut files);
             }
         } else if root.is_file() {
-            let canonical = fs::canonicalize(&root).unwrap_or(root);
-            if seen.insert(canonical.clone()) { files.push(canonical); }
+            let canonical = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            if seen.insert(canonical) { files.push(root); }
         }
     }
 
@@ -339,15 +339,16 @@ pub fn discover_models(extra_roots: &[PathBuf]) -> Vec<LocalModel> {
     for path in files {
         if !inspect_gguf(&path) { continue; }
         let Ok(metadata) = fs::metadata(&path) else { continue; };
-        let mut aliases = ollama_names.get(&path).cloned().unwrap_or_default();
-        if let Some(hf_names) = hf_aliases.get(&path) {
+        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let mut aliases = ollama_names.get(&canonical).cloned().unwrap_or_default();
+        if let Some(hf_names) = hf_aliases.get(&canonical) {
             for alias in hf_names {
                 if !aliases.contains(alias) { aliases.push(alias.clone()); }
             }
         }
         aliases.sort();
-        let name = ollama_names.get(&path).and_then(|names| names.first())
-            .or_else(|| hf_aliases.get(&path).and_then(|names| names.first()))
+        let name = ollama_names.get(&canonical).and_then(|names| names.first())
+            .or_else(|| hf_aliases.get(&canonical).and_then(|names| names.first()))
             .cloned()
             .unwrap_or_else(|| path.file_name().and_then(|x| x.to_str())
                 .unwrap_or("model.gguf").to_owned());
@@ -369,8 +370,8 @@ pub fn discover_models(extra_roots: &[PathBuf]) -> Vec<LocalModel> {
             name,
             path: path.display().to_string(),
             size_bytes: total_bytes,
-            source: if ollama_names.contains_key(&path) { "Ollama manifest".into() }
-                else if hf_aliases.contains_key(&path) { "Hugging Face snapshot".into() }
+            source: if ollama_names.contains_key(&canonical) { "Ollama manifest".into() }
+                else if hf_aliases.contains_key(&canonical) { "Hugging Face snapshot".into() }
                 else { root_label(&path) },
             valid_gguf: true,
             aliases,
@@ -821,32 +822,87 @@ mod tests {
     use serde_json::json;
 
     #[cfg(unix)]
+    fn write_discovery_gguf(path: &std::path::Path, fill: u8) {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&u32::from_le_bytes(*b"GGUF").to_le_bytes());
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        let key = b"general.alignment";
+        bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(key);
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&32u32.to_le_bytes());
+        let name = b"weights";
+        bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&256u64.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        while bytes.len() % 32 != 0 { bytes.push(0); }
+        bytes.extend(std::iter::repeat(fill).take(256 * 4));
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn snapshot_symlink_discovers_alias_without_a_duplicate_weight_file() {
-        use super::collect_files;
-        use std::collections::{HashMap, HashSet};
+    fn snapshot_symlink_preserves_split_names_and_combines_shard_size() {
+        use super::discover_models;
         use std::os::unix::fs::symlink;
         let root = std::env::temp_dir().join(format!(
-            "kiln-hf-zero-copy-{}-{:?}",std::process::id(),std::thread::current().id()
+            "kiln-hf-split-discovery-{}-{:?}",std::process::id(),std::thread::current().id()
         ));
-        let snapshot = root.join("models--vendor--generic/snapshots/abc123");
-        let blobs = root.join("models--vendor--generic/blobs");
+        let snapshot = root.join("models--vendor--split/snapshots/abc123");
+        let blobs = root.join("models--vendor--split/blobs");
         std::fs::create_dir_all(&snapshot).unwrap();
         std::fs::create_dir_all(&blobs).unwrap();
-        let blob = blobs.join("weight");
-        std::fs::write(&blob,b"GGUF fixture").unwrap();
-        symlink("../../blobs/weight",snapshot.join("model.gguf")).unwrap();
-        let mut visited=0;
-        let mut seen=HashSet::new();
-        let mut aliases=HashMap::new();
-        let mut files=Vec::new();
-        collect_files(&root,0,&mut visited,&mut seen,&mut aliases,&mut files);
-        let canonical=std::fs::canonicalize(blob).unwrap();
-        assert_eq!(files.len(),1);
-        assert_eq!(files[0],canonical);
-        assert_eq!(aliases.get(&canonical).unwrap(),&vec![
-            "vendor/generic/model.gguf".to_string()
-        ]);
+        let blob1 = blobs.join("sha256-one");
+        let blob2 = blobs.join("sha256-two");
+        write_discovery_gguf(&blob1, 0x11);
+        write_discovery_gguf(&blob2, 0x22);
+        let first = snapshot.join("weights-00001-of-00002.gguf");
+        let second = snapshot.join("weights-00002-of-00002.gguf");
+        symlink("../../blobs/sha256-one", &first).unwrap();
+        symlink("../../blobs/sha256-two", &second).unwrap();
+
+        let models = discover_models(std::slice::from_ref(&root));
+        let discovered: Vec<_> = models.iter()
+            .filter(|model| model.source == "Hugging Face snapshot")
+            .collect();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].path, first.display().to_string());
+        assert_eq!(discovered[0].size_bytes,
+            std::fs::metadata(&blob1).unwrap().len() + std::fs::metadata(&blob2).unwrap().len());
+        assert_eq!(discovered[0].name, "vendor/split/weights-00001-of-00002.gguf");
+        assert_eq!(super::normalize_gguf_load_path(std::path::Path::new(&discovered[0].path)).unwrap(), first);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_snapshot_split_is_discovered_with_load_error_not_as_standalone() {
+        use super::discover_models;
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!(
+            "kiln-hf-incomplete-split-{}-{:?}",std::process::id(),std::thread::current().id()
+        ));
+        let snapshot = root.join("models--vendor--partial/snapshots/abc123");
+        let blobs = root.join("models--vendor--partial/blobs");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        let blob = blobs.join("sha256-one");
+        write_discovery_gguf(&blob, 0x11);
+        let first = snapshot.join("weights-00001-of-00002.gguf");
+        symlink("../../blobs/sha256-one", &first).unwrap();
+
+        let models = discover_models(std::slice::from_ref(&root));
+        let discovered: Vec<_> = models.iter()
+            .find(|model| model.source == "Hugging Face snapshot")
+            .expect("first shard remains visible for diagnosis");
+        assert_eq!(discovered.path, first.display().to_string());
+        assert!(super::normalize_gguf_load_path(std::path::Path::new(&discovered.path)).is_err());
+        assert_eq!(discovered.size_bytes, std::fs::metadata(&blob).unwrap().len());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
