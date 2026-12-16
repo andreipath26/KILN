@@ -352,16 +352,16 @@ impl BpeTokenizer {
             if let Some(&id) = self.vocab.get(&t) {
                 ids.push(id);
             } else {
-                // Character not in vocab. Try byte-level fallback by
-                // encoding the UTF-8 bytes individually. Most BPE
-                // vocabularies include single-byte tokens.
-                for byte in t.as_bytes() {
-                    let byte_str = String::from_utf8_lossy(&[*byte]).to_string();
-                    if let Some(&id) = self.vocab.get(&byte_str) {
+                // A merged token may be absent from the vocabulary.
+                // Recover the original byte-level symbols by splitting the
+                // GPT-2 byte-to-unicode string into characters. Iterating
+                // UTF-8 bytes here would split remapped bytes such as Ġ into
+                // invalid partial code points and silently lose them.
+                for symbol in t.chars() {
+                    let byte_token = symbol.to_string();
+                    if let Some(&id) = self.vocab.get(&byte_token) {
                         ids.push(id);
                     }
-                    // If even the byte is not in the vocab, skip it.
-                    // That is a model quality issue, not a tokenizer bug.
                 }
             }
         }
@@ -572,6 +572,19 @@ mod tests {
         let ids = vec![2, 0, 1, 3]; // <bos>, h, i, <eos>
         let text = tok.decode(&ids);
         assert_eq!(text, "hi");
+    }
+
+    #[test]
+    fn merged_token_fallback_preserves_remapped_byte_symbols() {
+        let tokenizer = BpeTokenizer::from_parts(
+            vec!["Ġ".to_string(), "a".to_string()],
+            vec!["Ġ a".to_string()],
+            None,
+            None,
+        );
+        let ids = tokenizer.encode(" a");
+        assert_eq!(ids, vec![0, 1]);
+        assert_eq!(tokenizer.decode(&ids), " a");
     }
 
     #[test]
