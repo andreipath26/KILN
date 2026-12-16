@@ -868,7 +868,7 @@ mod tests {
 
         let models = discover_models(std::slice::from_ref(&root));
         let discovered: Vec<_> = models.iter()
-            .filter(|model| model.source == "Hugging Face snapshot")
+            .filter(|model| model.name.starts_with("vendor/split/"))
             .collect();
         assert_eq!(discovered.len(), 1);
         assert_eq!(discovered[0].path, first.display().to_string());
@@ -897,8 +897,8 @@ mod tests {
         symlink("../../blobs/sha256-one", &first).unwrap();
 
         let models = discover_models(std::slice::from_ref(&root));
-        let discovered: Vec<_> = models.iter()
-            .find(|model| model.source == "Hugging Face snapshot")
+        let discovered = models.iter()
+            .find(|model| model.name == "vendor/partial/weights-00001-of-00002.gguf")
             .expect("first shard remains visible for diagnosis");
         assert_eq!(discovered.path, first.display().to_string());
         assert!(super::normalize_gguf_load_path(std::path::Path::new(&discovered.path)).is_err());
