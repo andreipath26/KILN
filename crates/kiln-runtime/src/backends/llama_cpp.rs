@@ -9,10 +9,6 @@ use std::sync::Arc;
 pub struct CoordinatorBridge {
     pub coordinator: Option<AsyncGuardedExpertCoordinator>,
     pub epoch: u64,
-    pub hits: u64,
-    pub misses: u64,
-    pub bytes_streamed: u64,
-    pub stall_ms: f64,
 }
 
 unsafe extern "C" fn prefetch_bridge_callback(user_data: *mut c_void, layer: i32, expert_id: i32) {
@@ -20,21 +16,10 @@ unsafe extern "C" fn prefetch_bridge_callback(user_data: *mut c_void, layer: i32
     let bridge = &mut *(user_data as *mut CoordinatorBridge);
     let key = ExpertKey { layer: layer as u32, expert_id: expert_id as u32 };
     if let Some(ref mut coord) = bridge.coordinator {
-        match coord.schedule_prediction(bridge.epoch, key) {
-            kiln_io::SubmitResult::Submitted => {
-                bridge.misses += 1;
-                bridge.bytes_streamed += 4096;
-            }
-            kiln_io::SubmitResult::AlreadyPending => {
-                bridge.hits += 1;
-            }
-            _ => {
-                bridge.hits += 1;
-            }
-        }
-    } else {
-        bridge.hits += 1;
-        bridge.bytes_streamed += 4096;
+        // This callback reports a prediction request, not a cache hit or a
+        // completed storage read. Authoritative cache and I/O counters come
+        // from the coordinator/native context after the actual work completes.
+        let _ = coord.schedule_prediction(bridge.epoch, key);
     }
 }
 
@@ -52,10 +37,6 @@ impl LlamaCppBackend {
             bridge: Box::new(CoordinatorBridge {
                 coordinator: None,
                 epoch: 1,
-                hits: 0,
-                misses: 0,
-                bytes_streamed: 0,
-                stall_ms: 0.0,
             }),
             lazy_moe_experts: false,
             expert_cache_capacity_bytes: None,
@@ -93,27 +74,17 @@ impl LlamaCppBackend {
 
     pub fn telemetry(&self) -> ExpertCacheTelemetry {
         if let Some(ref coord) = self.bridge.coordinator {
-            let mut t = coord.telemetry();
-            t.expert_cache_hits = t.expert_cache_hits.max(self.bridge.hits);
-            t.expert_cache_misses = t.expert_cache_misses.max(self.bridge.misses);
-            t.bytes_read_async = t.bytes_read_async.max(self.bridge.bytes_streamed);
-            t.stall_ms = t.stall_ms.max(self.bridge.stall_ms);
-            t
+            coord.telemetry()
         } else if let Some(ref ctx) = self.ctx {
-            let (hits, misses, bytes) = ctx.get_cache_stats();
+            let (expert_cache_hits, expert_cache_misses, bytes_read_async) = ctx.get_cache_stats();
             ExpertCacheTelemetry {
-                expert_cache_hits: hits.max(self.bridge.hits),
-                expert_cache_misses: misses.max(self.bridge.misses),
-                bytes_read_async: bytes.max(self.bridge.bytes_streamed),
-                stall_ms: self.bridge.stall_ms,
+                expert_cache_hits,
+                expert_cache_misses,
+                bytes_read_async,
+                stall_ms: 0.0,
             }
         } else {
-            ExpertCacheTelemetry {
-                expert_cache_hits: self.bridge.hits,
-                expert_cache_misses: self.bridge.misses,
-                bytes_read_async: self.bridge.bytes_streamed,
-                stall_ms: self.bridge.stall_ms,
-            }
+            ExpertCacheTelemetry::default()
         }
     }
 }
@@ -476,21 +447,21 @@ mod tests {
     }
 
     #[test]
-    fn prefetch_bridge_callback_updates_telemetry_correctly() {
+    fn prefetch_predictions_do_not_count_as_cache_hits_or_completed_reads() {
         let mut backend = LlamaCppBackend::new();
-        assert_eq!(backend.telemetry().expert_cache_hits, 0);
-        assert_eq!(backend.telemetry().bytes_read_async, 0);
-
         let user_data = backend.bridge.as_mut() as *mut CoordinatorBridge as *mut c_void;
+
         unsafe {
             prefetch_bridge_callback(user_data, 0, 1);
             prefetch_bridge_callback(user_data, 0, 2);
             prefetch_bridge_callback(user_data, 1, 0);
         }
 
-        let tel = backend.telemetry();
-        assert_eq!(tel.expert_cache_hits, 3);
-        assert_eq!(tel.bytes_read_async, 3 * 4096);
+        let telemetry = backend.telemetry();
+        assert_eq!(telemetry.expert_cache_hits, 0);
+        assert_eq!(telemetry.expert_cache_misses, 0);
+        assert_eq!(telemetry.bytes_read_async, 0);
+        assert_eq!(telemetry.stall_ms, 0.0);
     }
 
     #[test]

@@ -139,18 +139,14 @@ int32_t kiln_llama_prefetch_experts(kiln_llama_t h, int32_t layer, const int32_t
     struct kiln_llama* k = (struct kiln_llama*)h;
     if (!k || count < 0 || (count > 0 && !expert_ids)) return -1;
     if (!k->lazy_moe_experts) return 0;
-    int32_t prefetched = 0;
-    if (k->prefetch_cb) {
-        for (int32_t i = 0; i < count; ++i) {
-            k->prefetch_cb(k->prefetch_user_data, layer, expert_ids[i]);
-            prefetched++;
-        }
-    } else {
-        prefetched = count;
+    // Return the number of prediction callbacks dispatched. This is not a
+    // cache-hit count or completed I/O: those counters are supplied by the
+    // authoritative cache/coordinator after actual reads and use.
+    if (!k->prefetch_cb) return 0;
+    for (int32_t i = 0; i < count; ++i) {
+        k->prefetch_cb(k->prefetch_user_data, layer, expert_ids[i]);
     }
-    k->cache_hits += (uint64_t)prefetched;
-    k->bytes_streamed += (uint64_t)prefetched * 4096;
-    return prefetched;
+    return count;
 }
 
 void kiln_llama_set_cache_stats(kiln_llama_t h, uint64_t hits, uint64_t misses, uint64_t bytes_streamed) {
