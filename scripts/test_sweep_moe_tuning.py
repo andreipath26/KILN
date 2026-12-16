@@ -37,7 +37,7 @@ class ResultTests(unittest.TestCase):
     def payload(self, hashes: list[str] | None = None) -> dict:
         hashes = hashes or ["a" * 64, "a" * 64]
         return {
-            "runs": [{"token_ids_sha256": digest} for digest in hashes],
+            "runs": [{"token_ids_sha256_le_i32": digest} for digest in hashes],
             "statistics": {
                 "decode_tokens_per_second": {"mean": 5.2, "median": 5.0},
                 "process_storage_read_mib_per_generated_token": {"median": 0.25},
@@ -99,7 +99,8 @@ class ExecuteTests(unittest.TestCase):
             root = Path(temp)
             args = self.make_args(root)
             payload = {
-                "runs": [{"token_ids_sha256": "a" * 64}, {"token_ids_sha256": "a" * 64}],
+                "runs": [{"token_ids_sha256_le_i32": "a" * 64},
+                         {"token_ids_sha256_le_i32": "a" * 64}],
                 "statistics": {"decode_tokens_per_second": {"mean": 4.5, "median": 4.4}},
                 "process_memory": {"after_benchmark": {"rss": 2048}},
             }
@@ -148,7 +149,7 @@ class ExecuteTests(unittest.TestCase):
             prompt.write_text("long fixed input", encoding="utf-8")
             args.prompt_file = prompt
             args.threads = [2]
-            payload = {"runs": [{"token_ids_sha256": "a" * 64}],
+            payload = {"runs": [{"token_ids_sha256_le_i32": "a" * 64}],
                        "statistics": {"decode_tokens_per_second": {"median": 1.0}}}
             completed = subprocess.CompletedProcess(args=[], returncode=0,
                                                      stdout=json.dumps(payload), stderr="")
