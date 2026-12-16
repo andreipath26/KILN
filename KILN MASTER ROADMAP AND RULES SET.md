@@ -970,3 +970,11 @@ Research candidates only, not implemented features or mandatory dependencies. Au
 - Phase 5 VM pilot retains ≥3 tok/s and ≥85% cache hit; use <7 GiB process RSS on 7.8 GiB RAM and report swap separately. Measure real end-to-end inference after the PR #130 native prefetch/cache bridge, including virtualized storage traffic, correctness and quality. Do not silently relax a failed target.
 - Phase 6, if shipped as supported, uses the same VM with the existing ≥6 tok/s and ≤1 percentage-point quality-drop targets. Release qualification means a clean/reprovisioned install on the VM's actual guest OS; do not claim Kali or other-host support without separate tests.
 - This changes the active test host and host-specific memory ceiling. It does not claim bare-metal laptop performance or close the separate 70B-class mission target.
+
+
+### 2026-12-16 — Reproducible low-memory MoE tuning sweep
+
+- Added `scripts/sweep_moe_tuning.py` to sweep existing exact-greedy `kiln bench` controls for thread count, byte-bounded expert-cache capacity, and context allocation. It records model/binary hashes, per-configuration JSON/logs, decode statistics, RSS, storage-read bytes per generated token, expert-cache telemetry, and generated-token hash parity.
+- Added optional fixed UTF-8 prompt-file input so context-depth comparisons can supply a long, repeatable prompt. A larger `--ctx` with a short prompt is explicitly documented as an allocation comparison, not a long-context decode test.
+- The harness stops after a failed benchmark, refuses to overwrite output, labels missing token hashes inconclusive, and never enables approximate routing. Added unit tests and a usage guide; added both tests to fast CI and added a short exact-output cache sweep on the real tiny-MoE CI fixture.
+- Local verification: `python3 -m py_compile scripts/sweep_moe_tuning.py scripts/test_sweep_moe_tuning.py` and `python3 -m unittest scripts.test_sweep_moe_tuning -v` passed (11 tests). Repository CI and hardware/model measurements are pending. This change adds measurement capability only; it does not claim a runtime speedup or close Phase 5.
