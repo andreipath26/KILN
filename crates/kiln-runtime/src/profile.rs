@@ -175,9 +175,7 @@ fn finite_memory_limit(value: &str) -> Option<u64> {
 /// sufficient for nested Docker/systemd scopes.
 #[cfg(target_os = "linux")]
 fn cgroup_memory_budget() -> (Option<u64>, Option<u64>) {
-    let Ok(groups) = fs::read_to_string("/proc/self/cgroup") else {
-        return (None, None);
-    };
+    let groups = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     let mut limit_bytes: Option<u64> = None;
     let mut headroom_bytes: Option<u64> = None;
 
@@ -237,11 +235,12 @@ fn cgroup_memory_budget() -> (Option<u64>, Option<u64>) {
             let Some(limit) = finite_memory_limit(&text) else {
                 continue;
             };
-            limit_bytes = Some(limit);
+            limit_bytes = Some(limit_bytes.map_or(limit, |current| current.min(limit)));
             let usage = fs::read_to_string(directory.join(usage_file))
                 .ok()
                 .and_then(|text| text.trim().parse::<u64>().ok());
-            headroom_bytes = Some(usage.map_or(0, |used| limit.saturating_sub(used)));
+            let remaining = usage.map_or(0, |used| limit.saturating_sub(used));
+            headroom_bytes = Some(headroom_bytes.map_or(remaining, |current| current.min(remaining)));
         }
     }
 
