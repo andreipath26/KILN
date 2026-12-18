@@ -179,6 +179,7 @@ The output directory must be new. Reports preserve provenance and stage logs; un
 - [Dense-path measurement protocol](docs/phase35-measurement.md)
 - [MoE streaming implementation and evidence](docs/phase5-streaming.md)
 - [MoE cache, thread, and context tuning sweep](docs/moe-tuning-sweep.md)
+- [Low-memory inference research and KILN implementation plan](docs/low-memory-inference-research.md)
 - [Diffusion factual-suite protocol](docs/phase6-diffusion.md)
 - [Tier 0 qualification example](docs/tier0-qualification.example.json)
 
