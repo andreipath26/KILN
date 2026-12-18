@@ -33,6 +33,24 @@ class ParseValuesTests(unittest.TestCase):
         )
 
 
+class HostMetadataTests(unittest.TestCase):
+    def test_extracts_cpu_identity_and_instruction_flags(self):
+        info = sweep.parse_proc_cpuinfo(
+            "processor: 0\nmodel name: Intel N100\nflags: sse4_2 avx2 avx_vnni fma\n\n"
+            "processor: 1\nmodel name: ignored\n"
+        )
+        self.assertEqual(info["model"], "Intel N100")
+        self.assertEqual(info["reported_isa_flags"], ["avx2", "avx_vnni", "fma"])
+        self.assertNotIn("ignored", info["model"])
+
+    def test_reads_linux_meminfo_in_bytes_and_ignores_bad_values(self):
+        parsed = sweep.parse_proc_meminfo(
+            "MemTotal: 16384 kB\nMemAvailable: 8192 kB\nBad: nope kB\n"
+        )
+        self.assertEqual(parsed, {"total_bytes": 16 * 1024 * 1024,
+                                  "available_bytes": 8 * 1024 * 1024})
+
+
 class ResultTests(unittest.TestCase):
     def payload(self, hashes: list[str] | None = None) -> dict:
         hashes = hashes or ["a" * 64, "a" * 64]
