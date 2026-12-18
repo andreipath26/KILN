@@ -173,6 +173,7 @@ pub fn run(
     let mut records = Vec::with_capacity(runs);
     let mut base_rates = Vec::new();
     let mut spec_rates = Vec::new();
+    let mut spec_acceptance_rates = Vec::new();
     for i in 0..runs {
         let (baseline, speculative) = if i % 2 == 0 {
             (run_sample(&mut d, &prompt_ids, eos, tokens, None)?,
@@ -187,10 +188,18 @@ pub fn run(
         }
         base_rates.push(baseline.tokens_per_second);
         spec_rates.push(speculative.tokens_per_second);
+        if let Some(rate) = speculative.draft_token_acceptance_rate {
+            spec_acceptance_rates.push(rate);
+        }
         records.push(serde_json::json!({ "baseline": baseline, "speculative": speculative }));
     }
     let base_med = median(base_rates);
     let spec_med = median(spec_rates);
+    let spec_acceptance_median = if spec_acceptance_rates.is_empty() {
+        None
+    } else {
+        Some(median(spec_acceptance_rates))
+    };
     let result = serde_json::json!({
         "phase": "3.5",
         "method": "draftless_ngram_target_greedy_batched_verification",
@@ -201,6 +210,7 @@ pub fn run(
         "baseline_median_tokens_per_second": base_med,
         "speculative_median_tokens_per_second": spec_med,
         "relative_rate": if base_med > 0.0 { spec_med / base_med } else { 0.0 },
+        "speculative_median_draft_acceptance_rate": spec_acceptance_median,
         "all_output_sequences_equal": true,
         "note": "Target-model greedy parity checked on exact token IDs. This is not an acceptance test until run with pinned GGUF on Dell. Decode time excludes prompt prefill/model loading. No unverified tokens are emitted.",
         "samples": records,
@@ -213,6 +223,9 @@ pub fn run(
         println!("  Baseline median: {base_med:.2} tokens/s");
         println!("  Speculative median: {spec_med:.2} tokens/s");
         println!("  Relative rate: {:.3}", result["relative_rate"].as_f64().unwrap_or(0.0));
+        if let Some(rate) = spec_acceptance_median {
+            println!("  Draft acceptance median: {:.1}%", rate * 100.0);
+        }
         println!("  Dell acceptance still requires pinned real-model measurements.");
     }
     Ok(())
