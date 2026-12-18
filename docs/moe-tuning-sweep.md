@@ -2,6 +2,31 @@
 
 `scripts/sweep_moe_tuning.py` runs a controlled matrix of KILN's existing MoE benchmark settings. It varies worker threads, expert-cache capacity, and context allocation while keeping the model, prompt, batch sizes, sampler, and token count fixed. Each configuration runs in a fresh process with exact greedy sampling.
 
+## Resource-aware automatic plan
+
+The planner reads CPU topology plus Linux host and cgroup memory headroom. It emits a short staged matrix: thread scaling, cache sizing and context sizing are varied one at a time to keep the run practical. Candidate expert-cache capacity is capped at 25% of observed available headroom and 2 GiB; unknown memory produces a zero-cache candidate. Context candidates are conservative tiers. These are starting points, not a fit guarantee, because model-resident weights, KV, graph buffers, other processes and changing cgroup pressure also consume memory.
+
+Inspect the plan without launching KILN:
+
+```bash
+python3 scripts/sweep_moe_tuning.py \
+  --model /path/to/model.gguf \
+  --out measurements/auto-plan-01 \
+  --auto --plan-only
+```
+
+Run the plan against the built binary:
+
+```bash
+cargo build --release -p kiln-cli
+python3 scripts/sweep_moe_tuning.py \
+  --model /path/to/model.gguf \
+  --out measurements/auto-sweep-01 \
+  --auto --tokens 128 --runs 5 --warmup 1
+```
+
+`--auto` cannot be combined with explicit `--threads`, `--cache-mib`, or `--contexts`; use the manual commands below when controlling those values. The tuner still uses exact greedy sampling, never changes router decisions, and stops after an unsuccessful or parity-changing configuration.
+
 Build KILN, then run a small first sweep:
 
 ```bash

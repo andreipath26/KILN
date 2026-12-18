@@ -24,6 +24,185 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def parse_proc_cpuinfo(text: str) -> dict[str, Any]:
+    """Extract stable CPU identity and relevant ISA flags from Linux procfs."""
+    first: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if first:
+                break
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        first[key.strip().lower()] = value.strip()
+    model = first.get("model name") or first.get("hardware") or first.get("processor")
+    raw_flags = first.get("flags") or first.get("features") or ""
+    relevant = {
+        "avx2", "avx_vnni", "avx_vnni_int8", "avx_vnni_int16",
+        "avx512f", "avx512_vnni", "fma", "f16c", "neon", "asimd",
+        "sve", "asimddp", "dotprod",
+    }
+    flags = sorted(flag for flag in raw_flags.split() if flag.lower() in relevant)
+    return {"model": model, "reported_isa_flags": flags}
+
+
+def parse_proc_meminfo(text: str) -> dict[str, int]:
+    """Return host memory totals from Linux procfs in bytes."""
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        key, separator, remainder = line.partition(":")
+        if not separator:
+            continue
+        parts = remainder.split()
+        if len(parts) >= 2 and parts[1] == "kB":
+            try:
+                values[key] = int(parts[0]) * 1024
+            except ValueError:
+                continue
+    return {
+        name: values[key]
+        for name, key in (("total_bytes", "MemTotal"), ("available_bytes", "MemAvailable"))
+        if key in values
+    }
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def linux_memory_provenance() -> dict[str, int | None]:
+    """Capture host availability and current cgroup memory pressure at sweep start."""
+    result: dict[str, int | None] = {
+        "host_total_bytes": None,
+        "host_available_bytes": None,
+        "cgroup_limit_bytes": None,
+        "cgroup_usage_bytes": None,
+        "effective_headroom_bytes": None,
+    }
+    meminfo = _read_text(Path("/proc/meminfo"))
+    if meminfo:
+        parsed = parse_proc_meminfo(meminfo)
+        result["host_total_bytes"] = parsed.get("total_bytes")
+        result["host_available_bytes"] = parsed.get("available_bytes")
+
+    groups = _read_text(Path("/proc/self/cgroup"))
+    if groups:
+        for line in groups.splitlines():
+            fields = line.split(":", 2)
+            if len(fields) != 3:
+                continue
+            _, controllers, membership = fields
+            if controllers == "":
+                mount, limit_name, usage_name = Path("/sys/fs/cgroup"), "memory.max", "memory.current"
+            elif "memory" in controllers.split(","):
+                mount = Path("/sys/fs/cgroup/memory")
+                limit_name, usage_name = "memory.limit_in_bytes", "memory.usage_in_bytes"
+            else:
+                continue
+
+            relative_parts = [part for part in Path(membership).parts if part not in ("/", "")]
+            if any(part in (".", "..") for part in relative_parts):
+                continue
+            current = mount.joinpath(*relative_parts)
+            dirs: list[Path] = []
+            while current == mount or mount in current.parents:
+                dirs.append(current)
+                if current == mount:
+                    break
+                current = current.parent
+
+            limits: list[int] = []
+            usages: list[int] = []
+            for directory in dirs:
+                raw_limit = _read_text(directory / limit_name)
+                if raw_limit and raw_limit.isdigit():
+                    limit = int(raw_limit)
+                    if 0 < limit < (1 << 60):
+                        limits.append(limit)
+                        raw_usage = _read_text(directory / usage_name)
+                        if raw_usage and raw_usage.isdigit():
+                            usages.append(int(raw_usage))
+            if limits:
+                result["cgroup_limit_bytes"] = min(limits)
+                # Provenance only: leave headroom unknown if any visible limit's
+                # usage was unreadable; never invent a free-memory value.
+                headrooms = []
+                for directory in dirs:
+                    raw_limit = _read_text(directory / limit_name)
+                    if not raw_limit or not raw_limit.isdigit():
+                        continue
+                    limit = int(raw_limit)
+                    if limit <= 0 or limit >= (1 << 60):
+                        continue
+                    raw_usage = _read_text(directory / usage_name)
+                    headrooms.append(max(0, limit - int(raw_usage)) if raw_usage and raw_usage.isdigit() else 0)
+                result["cgroup_usage_bytes"] = usages[0] if usages else None
+                if headrooms:
+                    cgroup_headroom = min(headrooms)
+                    host_available = result["host_available_bytes"]
+                    result["effective_headroom_bytes"] = (
+                        min(host_available, cgroup_headroom)
+                        if host_available is not None else cgroup_headroom
+                    )
+            break
+    if result["effective_headroom_bytes"] is None:
+        result["effective_headroom_bytes"] = result["host_available_bytes"]
+    return result
+
+
+def physical_core_count() -> int | None:
+    """Count physical cores visible through the current CPU affinity mask."""
+    allowed: set[int] | None = None
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            allowed = set(os.sched_getaffinity(0))
+        except OSError:
+            pass
+    topology: set[tuple[str, str]] = set()
+    for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*"):
+        suffix = path.name[3:]
+        if not suffix.isdigit() or (allowed is not None and int(suffix) not in allowed):
+            continue
+        core = _read_text(path / "topology/core_id")
+        package = _read_text(path / "topology/physical_package_id") or "0"
+        if core is not None:
+            topology.add((package, core))
+    return len(topology) or None
+
+
+def host_metadata() -> dict[str, Any]:
+    """Capture reproducibility context without making optional probes fatal."""
+    host: dict[str, Any] = {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "logical_cpus": os.cpu_count(),
+    }
+    if platform.system() == "Linux":
+        host["physical_cpus"] = physical_core_count()
+        cpuinfo = _read_text(Path("/proc/cpuinfo"))
+        host["cpu"] = parse_proc_cpuinfo(cpuinfo) if cpuinfo else {}
+        host["memory"] = linux_memory_provenance()
+        governor = _read_text(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"))
+        frequency = _read_text(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"))
+        if governor:
+            host["cpu_governor"] = governor
+        if frequency and frequency.isdigit():
+            host["cpu0_frequency_khz_at_start"] = int(frequency)
+        temperatures: dict[str, float] = {}
+        for path in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
+            raw = _read_text(path)
+            if raw and raw.lstrip("-").isdigit():
+                temperatures[path.parent.name] = int(raw) / 1000.0
+        if temperatures:
+            host["thermal_zones_celsius_at_start"] = temperatures
+    return host
+
+
 def parse_int_list(raw: str, *, name: str, allow_zero: bool = False) -> list[int]:
     values: list[int] = []
     for item in raw.split(","):
@@ -58,6 +237,84 @@ def configurations(threads: list[int], caches: list[int], contexts: list[int]) -
         {"threads": thread_count, "cache_mib": cache_mib, "context": context}
         for thread_count, cache_mib, context in itertools.product(threads, caches, contexts)
     ]
+
+
+def auto_tuning_plan(host: dict[str, Any]) -> dict[str, Any]:
+    """Build a bounded, conservative, staged tuning plan from observed resources.
+
+    The cache ceiling is at most one quarter of currently available host/cgroup
+    headroom, capped at 2 GiB. This is a candidate bound, not a proof that a
+    model/context fits: the model's non-expert weights, KV and scratch buffers
+    still consume memory during the actual benchmark.
+    """
+    logical = host.get("logical_cpus")
+    physical = host.get("physical_cpus")
+    cpu_count = physical if isinstance(physical, int) and physical > 0 else logical
+    cpu_count = max(1, cpu_count if isinstance(cpu_count, int) and cpu_count > 0 else 1)
+    threads = sorted({1, min(2, cpu_count), min(4, cpu_count)})
+
+    memory = host.get("memory") if isinstance(host.get("memory"), dict) else {}
+    headroom = memory.get("effective_headroom_bytes")
+    if not isinstance(headroom, int) or headroom < 0:
+        headroom = memory.get("host_available_bytes")
+    if not isinstance(headroom, int) or headroom < 0:
+        headroom = None
+
+    mib = 1024 * 1024
+    gib = 1024 * mib
+    if headroom is None:
+        cache_limit_mib = 0
+        contexts = [4096]
+    else:
+        cache_limit_mib = min(2048, (headroom // 4 // mib // 64) * 64)
+        if headroom < 2 * gib:
+            contexts = [2048]
+        elif headroom < 4 * gib:
+            contexts = [2048, 4096]
+        elif headroom < 8 * gib:
+            contexts = [4096, 8192]
+        else:
+            contexts = [4096, 8192, 16384]
+
+    caches = list(dict.fromkeys(
+        value for value in (0, min(128, cache_limit_mib),
+                            min(512, cache_limit_mib), cache_limit_mib)
+    ))
+    base_context = contexts[0]
+    base_threads = min(2, cpu_count)
+    configs: list[dict[str, int]] = []
+
+    def add(threads_value: int, cache_value: int, context_value: int) -> None:
+        item = {"threads": threads_value, "cache_mib": cache_value, "context": context_value}
+        if item not in configs:
+            configs.append(item)
+
+    # One-variable-at-a-time stages keep this small enough to run on a laptop:
+    # thread scaling, then cache sizing, then context capacity.
+    add(1, 0, base_context)
+    for count in threads:
+        add(count, 0, base_context)
+    for cache in caches:
+        add(base_threads, cache, base_context)
+    context_cache = caches[1] if len(caches) > 1 else 0
+    for context in contexts:
+        add(base_threads, context_cache, context)
+
+    return {
+        "method": "staged_one_variable_at_a_time",
+        "detected_physical_cpus": cpu_count,
+        "effective_headroom_bytes": headroom,
+        "expert_cache_limit_mib": cache_limit_mib,
+        "cache_candidate_mib": caches,
+        "thread_candidates": threads,
+        "context_candidates": contexts,
+        "configurations": configs,
+        "safety_note": (
+            "Cache limit is only a conservative fraction of current available memory. "
+            "Actual fit also depends on resident model weights, context KV, graph buffers, "
+            "other processes and changing cgroup pressure."
+        ),
+    }
 
 
 def command_for(
@@ -155,7 +412,11 @@ def execute(args: argparse.Namespace) -> int:
     out = args.out.expanduser().resolve()
     if not model.is_file() or not os.access(model, os.R_OK):
         raise ValueError(f"readable model file required: {model}")
-    if not binary.is_file() or not os.access(binary, os.X_OK):
+    if args.plan_only and not args.auto:
+        raise ValueError("--plan-only requires --auto")
+    if args.auto and any(value is not None for value in (args.threads, args.cache_mib, args.contexts)):
+        raise ValueError("--auto cannot be combined with explicit --threads, --cache-mib, or --contexts")
+    if not args.plan_only and (not binary.is_file() or not os.access(binary, os.X_OK)):
         raise ValueError(f"executable KILN binary required: {binary}")
     if out.exists():
         raise ValueError(f"output path already exists; choose a new directory: {out}")
@@ -178,18 +439,27 @@ def execute(args: argparse.Namespace) -> int:
             raise ValueError(f"prompt file must not be empty: {prompt_file}")
         prompt_file_sha256 = hashlib.sha256(prompt_bytes).hexdigest()
 
-    matrix = configurations(args.threads, args.cache_mib, args.contexts)
+    host = host_metadata()
+    plan = auto_tuning_plan(host) if args.auto else None
+    if args.auto:
+        matrix = plan["configurations"]
+    else:
+        matrix = configurations(
+            args.threads if args.threads is not None else [2, 4],
+            args.cache_mib if args.cache_mib is not None else [512, 2048],
+            args.contexts if args.contexts is not None else [4096],
+        )
     out.mkdir(parents=True, mode=0o700)
     summary: dict[str, Any] = {
         "schema_version": 1,
-        "status": "running",
+        "status": "planned" if args.plan_only else "running",
         "model": str(model),
         "model_size_bytes": model.stat().st_size,
-        "model_sha256": sha256_file(model),
+        "model_sha256": None if args.plan_only else sha256_file(model),
         "kiln_binary": str(binary),
-        "kiln_binary_sha256": sha256_file(binary),
-        "host": {"system": platform.system(), "release": platform.release(),
-                 "machine": platform.machine(), "logical_cpus": os.cpu_count()},
+        "kiln_binary_sha256": None if args.plan_only else sha256_file(binary),
+        "host": host,
+        "automatic_plan": plan,
         "prompt": prompt,
         "prompt_file_sha256": prompt_file_sha256,
         "tokens": args.tokens,
@@ -202,6 +472,12 @@ def execute(args: argparse.Namespace) -> int:
         "results": [],
     }
     (out / "provenance.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    summary["configuration_count"] = len(matrix)
+    if args.plan_only:
+        summary["status"] = "planned"
+        write_summary(out, summary)
+        print(f"MoE tuning plan written: {out}")
+        return 0
 
     baseline: list[str] | None = None
     failed = False
@@ -251,10 +527,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--kiln-bin", type=Path, default=ROOT / "target/release/kiln")
-    parser.add_argument("--threads", type=lambda raw: parse_int_list(raw, name="threads"), default=[2, 4])
+    parser.add_argument("--auto", action="store_true",
+                        help="derive a conservative staged matrix from CPU topology and cgroup-aware memory")
+    parser.add_argument("--plan-only", action="store_true",
+                        help="write the detected-resource plan without running KILN; requires --auto")
+    parser.add_argument("--threads", type=lambda raw: parse_int_list(raw, name="threads"), default=None)
     parser.add_argument("--cache-mib", type=lambda raw: parse_int_list(raw, name="cache-mib", allow_zero=True),
-                        default=[512, 2048])
-    parser.add_argument("--contexts", type=lambda raw: parse_int_list(raw, name="contexts"), default=[4096])
+                        default=None)
+    parser.add_argument("--contexts", type=lambda raw: parse_int_list(raw, name="contexts"), default=None)
     parser.add_argument("--tokens", type=int, default=128)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
