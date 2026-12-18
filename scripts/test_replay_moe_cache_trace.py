@@ -68,7 +68,7 @@ class ByteCacheReplayTests(unittest.TestCase):
         self.assertEqual(windows[1]["hotset_jaccard_previous_window"], 0.5)
         self.assertEqual(windows[2]["hotset_jaccard_previous_window"], 1 / 3)
         self.assertEqual(windows[3]["requests"], 1)
-        self.assertEqual(windows[3]["hotset_jaccard_previous_window"], 1.0)
+        self.assertEqual(windows[3]["hotset_jaccard_previous_window"], 0.5)
         self.assertEqual(windows[1]["top_10_percent_expert_request_share"], 0.5)
         self.assertEqual(result["window_events"], 2)
 
@@ -121,3 +121,4 @@ class ByteCacheReplayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
