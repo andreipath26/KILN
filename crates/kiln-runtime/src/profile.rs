@@ -17,6 +17,8 @@ pub struct SystemProfile {
     pub n_threads: u32,
     pub cpu_cores: u32,
     pub ram_gb: u32,
+    /// Stable CPU and total-memory envelope used to invalidate stale saved tuning.
+    pub resource_signature: String,
     pub tier: Tier,
     pub probed_at: String,
 }
@@ -35,6 +37,7 @@ impl SystemProfile {
         let cores = logical_cores();
         let physical = detect_physical_cores(cores);
         let ram_gb = read_ram_gb().unwrap_or(8);
+        let resource_signature = probe_resource_signature(cores, physical, ram_gb);
         let tier = classify(cores, ram_gb);
         let (n_ctx, n_batch, n_threads) = params_for(tier, physical);
         Self {
@@ -43,6 +46,7 @@ impl SystemProfile {
             n_threads,
             cpu_cores: cores,
             ram_gb,
+            resource_signature,
             tier,
             probed_at: now_iso8601(),
         }
@@ -58,7 +62,7 @@ impl SystemProfile {
         let fresh = Self::probe();
         if let Ok(text) = fs::read_to_string(&path) {
             if let Some(saved) = parse(&text) {
-                if saved.cpu_cores == fresh.cpu_cores && saved.ram_gb == fresh.ram_gb {
+                if saved.resource_signature == fresh.resource_signature {
                     return saved;
                 }
             }
@@ -80,9 +84,9 @@ impl SystemProfile {
             fs::create_dir_all(parent)?;
         }
         let text = format!(
-            "{{\n  \"n_ctx\": {},\n  \"n_batch\": {},\n  \"n_threads\": {},\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"tier\": \"{:?}\",\n  \"probed_at\": \"{}\"\n}}\n",
+            "{{\n  \"n_ctx\": {},\n  \"n_batch\": {},\n  \"n_threads\": {},\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"resource_signature\": \"{}\",\n  \"tier\": \"{:?}\",\n  \"probed_at\": \"{}\"\n}}\n",
             self.n_ctx, self.n_batch, self.n_threads,
-            self.cpu_cores, self.ram_gb, self.tier, self.probed_at
+            self.cpu_cores, self.ram_gb, self.resource_signature, self.tier, self.probed_at
         );
         fs::write(&path, text)
     }
@@ -327,6 +331,42 @@ fn read_available_ram_mb() -> Option<u64> {
     }
 }
 
+fn probe_resource_signature(logical_cores: u32, physical_cores: u32, ram_gb: u32) -> String {
+    let meminfo = fs::read_to_string("/proc/meminfo").ok();
+    resource_signature(
+        logical_cores,
+        physical_cores,
+        meminfo.as_deref(),
+        effective_memory_limit(),
+        ram_gb,
+    )
+}
+
+fn resource_signature(
+    logical_cores: u32,
+    physical_cores: u32,
+    meminfo: Option<&str>,
+    cgroup_limit: Option<u64>,
+    ram_gb: u32,
+) -> String {
+    let host_total_bytes = meminfo.and_then(memtotal_bytes)
+        .map(|bytes| bytes.to_string()).unwrap_or_else(|| "unavailable".to_string());
+    let cgroup_limit = cgroup_limit
+        .map(|bytes| bytes.to_string()).unwrap_or_else(|| "unlimited".to_string());
+    format!(
+        "logical={logical_cores};physical={physical_cores};host_mem_total={host_total_bytes};cgroup_limit={cgroup_limit};ram_tier={ram_gb}"
+    )
+}
+
+fn memtotal_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.len() != 3 || fields[2] != "kB" {
+        return None;
+    }
+    fields[1].parse::<u64>().ok()?.checked_mul(1024)
+}
+
 fn classify(cores: u32, ram_gb: u32) -> Tier {
     // cores is logical (includes hyperthreads). ram_gb is MemTotal.
     if cores <= 8 && ram_gb <= 16 { Tier::Tier0 }
@@ -369,16 +409,17 @@ fn parse(text: &str) -> Option<SystemProfile> {
             "n_threads" => { if !found.insert("n_threads") { return None; } p.n_threads = v.parse().ok()?; }
             "cpu_cores" => { if !found.insert("cpu_cores") { return None; } p.cpu_cores = v.parse().ok()?; }
             "ram_gb" => { if !found.insert("ram_gb") { return None; } p.ram_gb = v.parse().ok()?; }
+            "resource_signature" => { if !found.insert("resource_signature") { return None; } p.resource_signature = v.to_string(); }
             "probed_at" => { if !found.insert("probed_at") { return None; } p.probed_at = v.to_string(); }
             _ => {}
         }
     }
-    let required = ["n_ctx", "n_batch", "n_threads", "cpu_cores", "ram_gb"];
+    let required = ["n_ctx", "n_batch", "n_threads", "cpu_cores", "ram_gb", "resource_signature"];
     if !required.iter().all(|name| found.contains(name)) ||
         p.n_ctx < 128 || p.n_ctx > 131_072 ||
         p.n_batch == 0 || p.n_batch > 4096 || p.n_batch > p.n_ctx ||
         p.n_threads == 0 || p.cpu_cores == 0 || p.n_threads > p.cpu_cores ||
-        p.ram_gb == 0 || p.probed_at.is_empty() ||
+        p.ram_gb == 0 || p.resource_signature.is_empty() || p.probed_at.is_empty() ||
         !p.probed_at.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -485,6 +526,29 @@ mod tests {
     }
 
     #[test]
+    fn exact_cgroup_limits_invalidate_same_rounded_ram_tier() {
+        let host = "MemTotal: 33554432 kB\nMemAvailable: 102400 kB\n";
+        // Two distinct limits fall into the same coarse 1-GiB classification tier.
+        assert_eq!(effective_ram_gb(host, Some(512 * 1024 * 1024)), Some(1));
+        assert_eq!(effective_ram_gb(host, Some(900 * 1024 * 1024)), Some(1));
+        let first = resource_signature(8, 4, Some(host), Some(512 * 1024 * 1024), 1);
+        let second = resource_signature(8, 4, Some(host), Some(900 * 1024 * 1024), 1);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn exact_resource_signature_includes_cpu_and_ram_envelope() {
+        let host = "MemTotal: 33554432 kB\n";
+        assert_eq!(memtotal_bytes(host), Some(32 * 1024 * 1024 * 1024));
+        let baseline = resource_signature(8, 4, Some(host), None, 32);
+        assert_ne!(baseline, resource_signature(8, 2, Some(host), None, 32));
+        assert_ne!(
+            baseline,
+            resource_signature(8, 4, Some(host), Some(16 * 1024 * 1024 * 1024), 16)
+        );
+    }
+
+    #[test]
     fn container_scale_hardware_is_not_assigned_host_memory_tier() {
         let ram = effective_ram_gb("MemTotal: 268435456 kB\n", Some(2 * 1024 * 1024 * 1024)).unwrap();
         assert_eq!(ram, 2);
@@ -505,10 +569,15 @@ mod tests {
     fn corrupted_profile_never_changes_runtime_resource_limits() {
         let profile = SystemProfile::probe();
         let good = format!(
-            "{{\n  \"n_ctx\": 4096,\n  \"n_batch\": 512,\n  \"n_threads\": 1,\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"probed_at\": \"1234\"\n}}",
+            "{{\n  \"n_ctx\": 4096,\n  \"n_batch\": 512,\n  \"n_threads\": 1,\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"resource_signature\": \"logical=8;physical=4;host_mem_total=17179869184;cgroup_limit=unlimited;ram_tier=16\",\n  \"probed_at\": \"1234\"\n}}",
             profile.cpu_cores, profile.ram_gb,
         );
         assert!(parse(&good).is_some());
+        let legacy = good.replace(
+            ",\n  \"resource_signature\": \"logical=8;physical=4;host_mem_total=17179869184;cgroup_limit=unlimited;ram_tier=16\"",
+            "",
+        );
+        assert!(parse(&legacy).is_none(), "pre-signature profiles must be reprobed");
         assert!(parse(&good.replace("\"n_threads\": 1", "\"n_threads\": 0")).is_none());
         assert!(parse(&good.replace("\"n_ctx\": 4096", "\"n_ctx\": 99999999")).is_none());
         assert!(parse(&good.replace("\"n_batch\": 512", "\"n_batch\": 65536")).is_none());
@@ -520,12 +589,13 @@ mod tests {
     fn roundtrip() {
         let p = SystemProfile::probe();
         let text = format!(
-            "{{\n  \"n_ctx\": {},\n  \"n_batch\": {},\n  \"n_threads\": {},\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"probed_at\": \"{}\"\n}}\n",
-            p.n_ctx, p.n_batch, p.n_threads, p.cpu_cores, p.ram_gb, p.probed_at
+            "{{\n  \"n_ctx\": {},\n  \"n_batch\": {},\n  \"n_threads\": {},\n  \"cpu_cores\": {},\n  \"ram_gb\": {},\n  \"resource_signature\": \"{}\",\n  \"probed_at\": \"{}\"\n}}\n",
+            p.n_ctx, p.n_batch, p.n_threads, p.cpu_cores, p.ram_gb, p.resource_signature, p.probed_at
         );
         let q = parse(&text).expect("parse failed");
         assert_eq!(p.n_ctx, q.n_ctx);
         assert_eq!(p.n_batch, q.n_batch);
         assert_eq!(p.n_threads, q.n_threads);
+        assert_eq!(p.resource_signature, q.resource_signature);
     }
 }
