@@ -50,6 +50,34 @@ class HostMetadataTests(unittest.TestCase):
         self.assertEqual(parsed, {"total_bytes": 16 * 1024 * 1024,
                                   "available_bytes": 8 * 1024 * 1024})
 
+    def test_auto_plan_uses_cgroup_limited_headroom_and_physical_cores(self):
+        plan = sweep.auto_tuning_plan({
+            "logical_cpus": 8,
+            "physical_cpus": 4,
+            "memory": {"effective_headroom_bytes": 7 * 1024**3,
+                       "host_available_bytes": 12 * 1024**3},
+        })
+        self.assertEqual(plan["detected_physical_cpus"], 4)
+        self.assertEqual(plan["effective_headroom_bytes"], 7 * 1024**3)
+        self.assertEqual(plan["expert_cache_limit_mib"], 1792)
+        self.assertEqual(plan["cache_candidate_mib"], [0, 128, 512, 1792])
+        self.assertEqual(plan["thread_candidates"], [1, 2, 4])
+        self.assertEqual(plan["context_candidates"], [4096, 8192])
+        self.assertLessEqual(len(plan["configurations"]), 10)
+        self.assertEqual(len(plan["configurations"]), len({
+            (row["threads"], row["cache_mib"], row["context"])
+            for row in plan["configurations"]
+        }))
+
+    def test_auto_plan_fails_safe_when_memory_headroom_is_unknown(self):
+        plan = sweep.auto_tuning_plan({"logical_cpus": 8, "physical_cpus": None,
+                                       "memory": {"effective_headroom_bytes": None,
+                                                  "host_available_bytes": None}})
+        self.assertEqual(plan["expert_cache_limit_mib"], 0)
+        self.assertEqual(plan["cache_candidate_mib"], [0])
+        self.assertEqual(plan["context_candidates"], [4096])
+        self.assertLessEqual(max(plan["thread_candidates"]), 4)
+
 
 class ResultTests(unittest.TestCase):
     def payload(self, hashes: list[str] | None = None) -> dict:
@@ -109,7 +137,7 @@ class ExecuteTests(unittest.TestCase):
             model=model, kiln_bin=binary, out=root / "result", threads=[2, 4],
             cache_mib=[0], contexts=[1024], tokens=8, runs=2, warmup=0,
             batch=16, ubatch=8, prompt="hello",
-            prompt_file=None,
+            prompt_file=None, auto=False, plan_only=False,
         )
 
     def test_executes_matrix_and_writes_machine_readable_summary(self):
@@ -178,6 +206,29 @@ class ExecuteTests(unittest.TestCase):
             summary = json.loads((args.out / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["prompt_file_sha256"], sweep.hashlib.sha256(
                 b"long fixed input").hexdigest())
+
+    def test_plan_only_writes_a_resource_plan_without_binary_or_benchmark(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            args = self.make_args(root)
+            args.kiln_bin.unlink()
+            args.auto = True
+            args.plan_only = True
+            args.threads = args.cache_mib = args.contexts = None
+            host = {"system": "Linux", "logical_cpus": 8, "physical_cpus": 4,
+                    "memory": {"effective_headroom_bytes": 7 * 1024**3,
+                               "host_available_bytes": 10 * 1024**3}}
+            with mock.patch.object(sweep, "host_metadata", return_value=host), \
+                 mock.patch.object(sweep.subprocess, "run") as run:
+                self.assertEqual(sweep.execute(args), 0)
+            run.assert_not_called()
+            summary = json.loads((args.out / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["status"], "planned")
+            self.assertEqual(summary["configuration_count"],
+                             len(summary["automatic_plan"]["configurations"]))
+            self.assertEqual(summary["automatic_plan"]["expert_cache_limit_mib"], 1792)
+            self.assertIsNone(summary["kiln_binary_sha256"])
+            self.assertEqual(summary["results"], [])
 
     def test_refuses_to_overwrite_an_existing_output_directory(self):
         with tempfile.TemporaryDirectory() as temp:
