@@ -574,7 +574,7 @@ mod tests {
         );
         assert!(parse(&good).is_some());
         let legacy = good.replace(
-            ",\\n  \"resource_signature\": \"logical=8;physical=4;host_mem_total=17179869184;cgroup_limit=unlimited;ram_tier=16\"",
+            ",\n  \"resource_signature\": \"logical=8;physical=4;host_mem_total=17179869184;cgroup_limit=unlimited;ram_tier=16\"",
             "",
         );
         assert!(parse(&legacy).is_none(), "pre-signature profiles must be reprobed");
