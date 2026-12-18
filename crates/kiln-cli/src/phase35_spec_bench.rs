@@ -17,6 +17,8 @@ struct Sample {
     verification_passes: usize,
     proposed_draft_tokens: usize,
     accepted_draft_tokens: usize,
+    /// Target-accepted proposals divided by all draft proposals; absent when no drafts were proposed.
+    draft_token_acceptance_rate: Option<f64>,
     token_fingerprint_fnv1a64: String,
     // Token IDs allow the A/B to reject rare digest collisions.
     tokens: Vec<i32>,
@@ -96,8 +98,17 @@ fn run_sample(
         tokens_per_second: output.len() as f64 / secs,
         target_forward_passes: forwards, verification_passes: verifies,
         proposed_draft_tokens: proposed, accepted_draft_tokens: accepted_total,
+        draft_token_acceptance_rate: draft_acceptance_rate(proposed, accepted_total),
         token_fingerprint_fnv1a64: format!("{hash:016x}"), tokens: output,
     })
+}
+
+fn draft_acceptance_rate(proposed: usize, accepted: usize) -> Option<f64> {
+    if proposed == 0 || accepted > proposed {
+        None
+    } else {
+        Some(accepted as f64 / proposed as f64)
+    }
 }
 
 fn median(mut xs: Vec<f64>) -> f64 {
@@ -269,6 +280,14 @@ mod tests {
         assert!(spec.accepted_draft_tokens>0);
         assert!(spec.proposed_draft_tokens>spec.accepted_draft_tokens,
             "forced target branch at position 7 must reject some predictions");
+    }
+
+    #[test]
+    fn draft_acceptance_rate_is_explicit_and_handles_empty_or_invalid_counts() {
+        assert_eq!(draft_acceptance_rate(0, 0), None);
+        assert_eq!(draft_acceptance_rate(4, 0), Some(0.0));
+        assert_eq!(draft_acceptance_rate(4, 3), Some(0.75));
+        assert_eq!(draft_acceptance_rate(3, 4), None);
     }
 
     #[test]
