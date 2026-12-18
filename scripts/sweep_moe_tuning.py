@@ -24,6 +24,164 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def parse_proc_cpuinfo(text: str) -> dict[str, Any]:
+    """Extract stable CPU identity and relevant ISA flags from Linux procfs."""
+    first: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if first:
+                break
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        first[key.strip().lower()] = value.strip()
+    model = first.get("model name") or first.get("hardware") or first.get("processor")
+    raw_flags = first.get("flags") or first.get("features") or ""
+    relevant = {
+        "avx2", "avx_vnni", "avx_vnni_int8", "avx_vnni_int16",
+        "avx512f", "avx512_vnni", "fma", "f16c", "neon", "asimd",
+        "sve", "asimddp", "dotprod",
+    }
+    flags = sorted(flag for flag in raw_flags.split() if flag.lower() in relevant)
+    return {"model": model, "reported_isa_flags": flags}
+
+
+def parse_proc_meminfo(text: str) -> dict[str, int]:
+    """Return host memory totals from Linux procfs in bytes."""
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        key, separator, remainder = line.partition(":")
+        if not separator:
+            continue
+        parts = remainder.split()
+        if len(parts) >= 2 and parts[1] == "kB":
+            try:
+                values[key] = int(parts[0]) * 1024
+            except ValueError:
+                continue
+    return {
+        name: values[key]
+        for name, key in (("total_bytes", "MemTotal"), ("available_bytes", "MemAvailable"))
+        if key in values
+    }
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def linux_memory_provenance() -> dict[str, int | None]:
+    """Capture host availability and current cgroup memory pressure at sweep start."""
+    result: dict[str, int | None] = {
+        "host_total_bytes": None,
+        "host_available_bytes": None,
+        "cgroup_limit_bytes": None,
+        "cgroup_usage_bytes": None,
+        "effective_headroom_bytes": None,
+    }
+    meminfo = _read_text(Path("/proc/meminfo"))
+    if meminfo:
+        parsed = parse_proc_meminfo(meminfo)
+        result["host_total_bytes"] = parsed.get("total_bytes")
+        result["host_available_bytes"] = parsed.get("available_bytes")
+
+    groups = _read_text(Path("/proc/self/cgroup"))
+    if groups:
+        for line in groups.splitlines():
+            fields = line.split(":", 2)
+            if len(fields) != 3:
+                continue
+            _, controllers, membership = fields
+            if controllers == "":
+                mount, limit_name, usage_name = Path("/sys/fs/cgroup"), "memory.max", "memory.current"
+            elif "memory" in controllers.split(","):
+                mount = Path("/sys/fs/cgroup/memory")
+                limit_name, usage_name = "memory.limit_in_bytes", "memory.usage_in_bytes"
+            else:
+                continue
+
+            relative_parts = [part for part in Path(membership).parts if part not in ("/", "")]
+            if any(part in (".", "..") for part in relative_parts):
+                continue
+            current = mount.joinpath(*relative_parts)
+            dirs: list[Path] = []
+            while current == mount or mount in current.parents:
+                dirs.append(current)
+                if current == mount:
+                    break
+                current = current.parent
+
+            limits: list[int] = []
+            usages: list[int] = []
+            for directory in dirs:
+                raw_limit = _read_text(directory / limit_name)
+                if raw_limit and raw_limit.isdigit():
+                    limit = int(raw_limit)
+                    if 0 < limit < (1 << 60):
+                        limits.append(limit)
+                        raw_usage = _read_text(directory / usage_name)
+                        if raw_usage and raw_usage.isdigit():
+                            usages.append(int(raw_usage))
+            if limits:
+                result["cgroup_limit_bytes"] = min(limits)
+                # Provenance only: leave headroom unknown if any visible limit's
+                # usage was unreadable; never invent a free-memory value.
+                headrooms = []
+                for directory in dirs:
+                    raw_limit = _read_text(directory / limit_name)
+                    if not raw_limit or not raw_limit.isdigit():
+                        continue
+                    limit = int(raw_limit)
+                    if limit <= 0 or limit >= (1 << 60):
+                        continue
+                    raw_usage = _read_text(directory / usage_name)
+                    headrooms.append(max(0, limit - int(raw_usage)) if raw_usage and raw_usage.isdigit() else 0)
+                result["cgroup_usage_bytes"] = usages[0] if usages else None
+                if headrooms:
+                    cgroup_headroom = min(headrooms)
+                    host_available = result["host_available_bytes"]
+                    result["effective_headroom_bytes"] = (
+                        min(host_available, cgroup_headroom)
+                        if host_available is not None else cgroup_headroom
+                    )
+            break
+    if result["effective_headroom_bytes"] is None:
+        result["effective_headroom_bytes"] = result["host_available_bytes"]
+    return result
+
+
+def host_metadata() -> dict[str, Any]:
+    """Capture reproducibility context without making optional probes fatal."""
+    host: dict[str, Any] = {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "logical_cpus": os.cpu_count(),
+    }
+    if platform.system() == "Linux":
+        cpuinfo = _read_text(Path("/proc/cpuinfo"))
+        host["cpu"] = parse_proc_cpuinfo(cpuinfo) if cpuinfo else {}
+        host["memory"] = linux_memory_provenance()
+        governor = _read_text(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"))
+        frequency = _read_text(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"))
+        if governor:
+            host["cpu_governor"] = governor
+        if frequency and frequency.isdigit():
+            host["cpu0_frequency_khz_at_start"] = int(frequency)
+        temperatures: dict[str, float] = {}
+        for path in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
+            raw = _read_text(path)
+            if raw and raw.lstrip("-").isdigit():
+                temperatures[path.parent.name] = int(raw) / 1000.0
+        if temperatures:
+            host["thermal_zones_celsius_at_start"] = temperatures
+    return host
+
+
 def parse_int_list(raw: str, *, name: str, allow_zero: bool = False) -> list[int]:
     values: list[int] = []
     for item in raw.split(","):
@@ -188,8 +346,7 @@ def execute(args: argparse.Namespace) -> int:
         "model_sha256": sha256_file(model),
         "kiln_binary": str(binary),
         "kiln_binary_sha256": sha256_file(binary),
-        "host": {"system": platform.system(), "release": platform.release(),
-                 "machine": platform.machine(), "logical_cpus": os.cpu_count()},
+        "host": host_metadata(),
         "prompt": prompt,
         "prompt_file_sha256": prompt_file_sha256,
         "tokens": args.tokens,
