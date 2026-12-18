@@ -7,6 +7,7 @@ cache or measure physical storage, inference speed, or target-hardware memory.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import re
@@ -172,21 +173,73 @@ class ByteCache:
 
 
 def simulate(requests: list[tuple[tuple[int, int], int]],
-             sizes: dict[tuple[int, int], int], capacity: int, policy: str) -> dict:
+             sizes: dict[tuple[int, int], int], capacity: int, policy: str,
+             window_events: int = 512) -> dict:
+    """Replay one cache continuously and report phase-local locality diagnostics.
+
+    Windows observe the same continuous cache state; they never reset or alter
+    admission. The diagnostics help expose workload shifts that a whole-trace
+    average can hide.
+    """
+    if window_events < 1:
+        raise ValueError("window_events must be positive")
     cache = ByteCache(capacity, policy)
     hits = misses = demand_bytes = hit_tensor_bytes = read_bytes = 0
     expert_demand_bytes = hit_expert_bytes = 0
-    for key, tensor_bytes in requests:
+    windows: list[dict] = []
+    current: list[tuple[tuple[int, int], int, bool]] = []
+    previous_hot: set[tuple[int, int]] | None = None
+
+    def close_window(first_event: int) -> None:
+        nonlocal previous_hot
+        if not current:
+            return
+        frequencies = Counter(key for key, _bytes, _hit in current)
+        hot = set(frequencies)
+        top_count = max(1, (len(frequencies) + 9) // 10)
+        top_share = sum(sorted(frequencies.values(), reverse=True)[:top_count]) / len(current)
+        union = hot | previous_hot if previous_hot is not None else set()
+        jaccard = (
+            len(hot & previous_hot) / len(union)
+            if previous_hot is not None and union else None
+        )
+        window_hits = sum(1 for _key, _bytes, hit in current if hit)
+        window_demand = sum(sizes[key] for key, _bytes, _hit in current)
+        window_fill = sum(sizes[key] for key, _bytes, hit in current if not hit)
+        windows.append({
+            "first_event": first_event,
+            "last_event": first_event + len(current) - 1,
+            "requests": len(current),
+            "hits": window_hits,
+            "misses": len(current) - window_hits,
+            "request_hit_rate": window_hits / len(current),
+            "expert_bytes_demanded": window_demand,
+            "modelled_expert_fill_bytes_on_miss": window_fill,
+            "unique_experts": len(hot),
+            "top_10_percent_expert_request_share": top_share,
+            "hotset_jaccard_previous_window": jaccard,
+        })
+        previous_hot = hot
+        current.clear()
+
+    for index, (key, tensor_bytes) in enumerate(requests, start=1):
         block_bytes = sizes[key]
         demand_bytes += tensor_bytes
         expert_demand_bytes += block_bytes
-        if cache.access(key, block_bytes):
+        hit = cache.access(key, block_bytes)
+        current.append((key, tensor_bytes, hit))
+        if hit:
             hits += 1
             hit_tensor_bytes += tensor_bytes
             hit_expert_bytes += block_bytes
         else:
             misses += 1
             read_bytes += block_bytes
+        if len(current) >= window_events:
+            close_window(index - len(current) + 1)
+    if current:
+        close_window(len(requests) - len(current) + 1)
+
     count = len(requests)
     return {
         "policy": policy,
@@ -206,11 +259,12 @@ def simulate(requests: list[tuple[tuple[int, int], int]],
         "resident_experts_at_end": len(cache.entries),
         "evictions": cache.evictions,
         "adaptive_cold_rejections": cache.cold_rejections,
+        "window_events": window_events,
+        "windows": windows,
     }
 
-
 def replay(model: Path, index: Path, report: Path, trace: Path,
-           capacities: list[int], maximum_events: int) -> dict:
+           capacities: list[int], maximum_events: int, window_events: int = 512) -> dict:
     model, index, report, trace = (path.resolve(strict=True) for path in (model, index, report, trace))
     if not all(path.is_file() for path in (model, index, report, trace)):
         raise ValueError("model, index, export report, and trace must be regular files")
@@ -223,7 +277,7 @@ def replay(model: Path, index: Path, report: Path, trace: Path,
     policies = ("none", "lru", "lfu", "adaptive")
     for capacity in capacities:
         for policy in policies:
-            results.append(simulate(requests, sizes, capacity, policy))
+            results.append(simulate(requests, sizes, capacity, policy, window_events))
     return {
         "status": "real_router_trace_byte_cache_simulation",
         "model_path": str(model),
@@ -240,6 +294,7 @@ def replay(model: Path, index: Path, report: Path, trace: Path,
         "decode_boundary_capture": trace_granularity == "decode_call_row_layer_expert",
         "trace_order_preserved": True,
         "cache_capacity_bytes_tested": capacities,
+        "window_events": window_events,
         "results": results,
         "interpretation": (
             "Cache keys are (layer, expert), and each modeled miss fills the full indexed expert size. "
@@ -248,7 +303,7 @@ def replay(model: Path, index: Path, report: Path, trace: Path,
             "used by that expert. Legacy traces preserve operator events and may overcount same-token "
             "projection reuse. This remains a policy simulation: the live runtime cache is not connected "
             "to the native graph-selected MoE execution path. "
-            "No physical SSD traffic, latency, overlap, inference throughput, RSS, or Tier 0 acceptance is measured."
+            "Per-window hit and hot-set metrics are observational only; cache state carries across windows and is not reset. No physical SSD traffic, latency, overlap, inference throughput, RSS, or Tier 0 acceptance is measured."
         ),
     }
 
@@ -262,18 +317,22 @@ def main() -> int:
     parser.add_argument("--cache-mib", type=int, nargs="+", required=True,
                         help="one or more cache budgets in MiB; 0 disables retention")
     parser.add_argument("--max-events", type=int, default=1_000_000)
+    parser.add_argument("--window-events", type=int, default=512,
+                        help="trace requests per observational locality window (default: 512)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if any(value < 0 or value > 1_048_576 for value in args.cache_mib):
         parser.error("--cache-mib values must be in 0..1048576")
     if not 1 <= args.max_events <= 1_000_000:
         parser.error("--max-events must be in 1..1000000")
+    if not 1 <= args.window_events <= 1_000_000:
+        parser.error("--window-events must be in 1..1000000")
     if args.output.exists():
         parser.error(f"refusing to overwrite output: {args.output}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     try:
         result = replay(args.model, args.native_index, args.index_report, args.router_trace,
-                        [value * 1024 * 1024 for value in args.cache_mib], args.max_events)
+                        [value * 1024 * 1024 for value in args.cache_mib], args.max_events, args.window_events)
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(result, stream, indent=2)
             stream.write("\n")
