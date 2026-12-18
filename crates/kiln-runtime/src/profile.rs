@@ -219,6 +219,32 @@ fn cgroup_memory_budget() -> (Option<u64>, Option<u64>) {
             );
         }
     }
+
+    // Keep the historical root-path probe as a fallback for containers that
+    // hide /proc/self/cgroup while still exposing the cgroup mount files.
+    if limit_bytes.is_none() {
+        for (directory, limit_file, usage_file) in [
+            (Path::new("/sys/fs/cgroup"), "memory.max", "memory.current"),
+            (
+                Path::new("/sys/fs/cgroup/memory"),
+                "memory.limit_in_bytes",
+                "memory.usage_in_bytes",
+            ),
+        ] {
+            let Ok(text) = fs::read_to_string(directory.join(limit_file)) else {
+                continue;
+            };
+            let Some(limit) = finite_memory_limit(&text) else {
+                continue;
+            };
+            limit_bytes = Some(limit);
+            let usage = fs::read_to_string(directory.join(usage_file))
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            headroom_bytes = Some(usage.map_or(0, |used| limit.saturating_sub(used)));
+        }
+    }
+
     (limit_bytes, headroom_bytes)
 }
 
