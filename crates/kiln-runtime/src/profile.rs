@@ -573,6 +573,11 @@ mod tests {
             profile.cpu_cores, profile.ram_gb,
         );
         assert!(parse(&good).is_some());
+        let legacy = good.replace(
+            ",\\n  \"resource_signature\": \"logical=8;physical=4;host_mem_total=17179869184;cgroup_limit=unlimited;ram_tier=16\"",
+            "",
+        );
+        assert!(parse(&legacy).is_none(), "pre-signature profiles must be reprobed");
         assert!(parse(&good.replace("\"n_threads\": 1", "\"n_threads\": 0")).is_none());
         assert!(parse(&good.replace("\"n_ctx\": 4096", "\"n_ctx\": 99999999")).is_none());
         assert!(parse(&good.replace("\"n_batch\": 512", "\"n_batch\": 65536")).is_none());
