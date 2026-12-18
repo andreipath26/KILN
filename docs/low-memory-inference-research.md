@@ -49,6 +49,8 @@ Sources: [SP-MoE](https://arxiv.org/abs/2510.10302), [DuoServe-MoE](https://arxi
 
 The Intel N100 product specification lists SSE4.1, SSE4.2 and AVX2. KILN should dispatch on detected CPU features; it should not assume an AVX-VNNI path from an N100 community benchmark applies to the N100 or to the Latitude 7490. Likewise, CUDA, Metal, GPU cache, and PCIe results do not predict CPU/NVMe performance.
 
+The source post's `BIAS=0.02` variable is not defined in the excerpt. Do not copy it as a performance setting until its implementation is identified. If it is a logit bias, it changes token selection and cannot be treated as a semantics-preserving speed knob.
+
 Source: [Intel Processor N100 specifications](https://www.intel.com/content/www/us/en/products/sku/231803/intel-processor-n100-6m-cache-up-to-3-40-ghz/specifications.html).
 
 ## Implementation order
