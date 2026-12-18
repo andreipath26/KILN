@@ -46,6 +46,36 @@ class ByteCacheReplayTests(unittest.TestCase):
         self.assertEqual(result["misses"], 3)
         self.assertEqual(result["resident_bytes_at_end"], 0)
 
+    def test_phase_windows_measure_hotset_drift_without_resetting_cache(self):
+        requests = [
+            ((0, 1), 4), ((0, 1), 4),
+            ((0, 1), 4), ((0, 2), 4),
+            ((0, 2), 4), ((0, 3), 4),
+            ((0, 3), 4),
+        ]
+        sizes = {(0, 1): 4, (0, 2): 4, (0, 3): 4}
+        result = simulate(requests, sizes, 8, "lru", window_events=2)
+        windows = result["windows"]
+        self.assertEqual(len(windows), 4)
+        self.assertEqual(
+            [(window["first_event"], window["last_event"]) for window in windows],
+            [(1, 2), (3, 4), (5, 6), (7, 7)],
+        )
+        # The second window reuses expert 1 across the window boundary; the
+        # cache is observed continuously instead of being reset per window.
+        self.assertEqual(windows[1]["hits"], 1)
+        self.assertEqual(windows[1]["misses"], 1)
+        self.assertEqual(windows[1]["hotset_jaccard_previous_window"], 0.5)
+        self.assertEqual(windows[2]["hotset_jaccard_previous_window"], 1 / 3)
+        self.assertEqual(windows[3]["requests"], 1)
+        self.assertEqual(windows[3]["hotset_jaccard_previous_window"], 1.0)
+        self.assertEqual(windows[1]["top_10_percent_expert_request_share"], 0.5)
+        self.assertEqual(result["window_events"], 2)
+
+    def test_phase_window_size_must_be_positive(self):
+        with self.assertRaisesRegex(ValueError, "window_events"):
+            simulate([], {}, 0, "none", window_events=0)
+
     def test_real_trace_format_groups_tensor_slabs_by_layer_and_expert(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
