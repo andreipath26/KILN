@@ -170,23 +170,97 @@ fn finite_memory_limit(value: &str) -> Option<u64> {
     (bytes > 0 && bytes < (1u64 << 60)).then_some(bytes)
 }
 
+/// Read the tightest memory limit and remaining headroom across the
+/// current cgroup and its ancestors. The root cgroup files alone are not
+/// sufficient for nested Docker/systemd scopes.
 #[cfg(target_os = "linux")]
-fn effective_memory_limit() -> Option<u64> {
-    let mut cap: Option<u64> = None;
-    for path in [
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ] {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Some(bytes) = finite_memory_limit(&text) {
-                cap = Some(cap.map_or(bytes, |current| current.min(bytes)));
-            }
+fn cgroup_memory_budget() -> (Option<u64>, Option<u64>) {
+    let Ok(groups) = fs::read_to_string("/proc/self/cgroup") else {
+        return (None, None);
+    };
+    let mut limit_bytes: Option<u64> = None;
+    let mut headroom_bytes: Option<u64> = None;
+
+    for line in groups.lines() {
+        let mut fields = line.splitn(3, ':');
+        let Some(_hierarchy) = fields.next() else { continue; };
+        let Some(controllers) = fields.next() else { continue; };
+        let Some(membership) = fields.next() else { continue; };
+        let (mount, limit_file, usage_file) = if controllers.is_empty() {
+            (Path::new("/sys/fs/cgroup"), "memory.max", "memory.current")
+        } else if controllers.split(',').any(|controller| controller == "memory") {
+            (
+                Path::new("/sys/fs/cgroup/memory"),
+                "memory.limit_in_bytes",
+                "memory.usage_in_bytes",
+            )
+        } else {
+            continue;
+        };
+
+        for directory in cgroup_ancestor_dirs(mount, membership) {
+            let Ok(limit_text) = fs::read_to_string(directory.join(limit_file)) else {
+                continue;
+            };
+            let Some(limit) = finite_memory_limit(&limit_text) else {
+                continue;
+            };
+            limit_bytes = Some(limit_bytes.map_or(limit, |current| current.min(limit)));
+
+            // If a limit is visible but usage cannot be read, assume no
+            // headroom. This fails safely instead of treating the whole
+            // cgroup limit as free memory.
+            let usage = fs::read_to_string(directory.join(usage_file))
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            let remaining = usage.map_or(0, |used| limit.saturating_sub(used));
+            headroom_bytes = Some(
+                headroom_bytes.map_or(remaining, |current| current.min(remaining))
+            );
         }
     }
-    cap
+    (limit_bytes, headroom_bytes)
 }
+
 #[cfg(not(target_os = "linux"))]
-fn effective_memory_limit() -> Option<u64> { None }
+fn cgroup_memory_budget() -> (Option<u64>, Option<u64>) { (None, None) }
+
+#[cfg(target_os = "linux")]
+fn cgroup_ancestor_dirs(mount: &Path, membership: &str) -> Vec<PathBuf> {
+    let mut leaf = mount.to_path_buf();
+    for component in Path::new(membership).components() {
+        match component {
+            std::path::Component::RootDir => {}
+            std::path::Component::Normal(part) => leaf.push(part),
+            _ => return Vec::new(),
+        }
+    }
+
+    let mut directories = Vec::new();
+    let mut current = leaf;
+    loop {
+        if !current.starts_with(mount) {
+            break;
+        }
+        directories.push(current.clone());
+        if current == mount || !current.pop() {
+            break;
+        }
+    }
+    directories
+}
+
+fn effective_memory_limit() -> Option<u64> {
+    cgroup_memory_budget().0
+}
+
+fn effective_memory_headroom() -> Option<u64> {
+    cgroup_memory_budget().1
+}
+
+fn available_memory_bytes(host_available: u64, cgroup_headroom: Option<u64>) -> u64 {
+    cgroup_headroom.map_or(host_available, |headroom| host_available.min(headroom))
+}
 
 fn effective_ram_gb(meminfo: &str, cap: Option<u64>) -> Option<u32> {
     let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
@@ -219,8 +293,7 @@ fn read_available_ram_mb() -> Option<u64> {
         }
         let kib = fields[1].parse::<u64>().ok()?;
         let host_avail_bytes = kib.checked_mul(1024)?;
-        let cap = effective_memory_limit();
-        let avail_bytes = cap.map_or(host_avail_bytes, |limit| host_avail_bytes.min(limit));
+        let avail_bytes = available_memory_bytes(host_avail_bytes, effective_memory_headroom());
         Some(avail_bytes / (1024 * 1024))
     }
     #[cfg(not(target_os = "linux"))]
@@ -341,6 +414,34 @@ mod tests {
         assert_eq!(parse_sysfs_physical_cores(&root), Some(4));
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cache_headroom_subtracts_current_cgroup_usage() {
+        let mib = 1024 * 1024u64;
+        assert_eq!(available_memory_bytes(12_000 * mib, Some(2_000 * mib)), 2_000 * mib);
+        assert_eq!(available_memory_bytes(12_000 * mib, Some(0)), 0);
+        assert_eq!(available_memory_bytes(12_000 * mib, None), 12_000 * mib);
+        assert_eq!(
+            available_memory_bytes(12_000 * mib, Some(8_000 * mib)),
+            8_000 * mib
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cgroup_ancestor_dirs_are_scoped_and_reject_parent_traversal() {
+        let mount = Path::new("/tmp/kiln-cgroup");
+        let dirs = cgroup_ancestor_dirs(mount, "/system.slice/kiln.service");
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/tmp/kiln-cgroup/system.slice/kiln.service"),
+                PathBuf::from("/tmp/kiln-cgroup/system.slice"),
+                PathBuf::from("/tmp/kiln-cgroup"),
+            ]
+        );
+        assert!(cgroup_ancestor_dirs(mount, "/../../etc").is_empty());
     }
 
     #[test]
