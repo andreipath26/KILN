@@ -154,6 +154,26 @@ def linux_memory_provenance() -> dict[str, int | None]:
     return result
 
 
+def physical_core_count() -> int | None:
+    """Count physical cores visible through the current CPU affinity mask."""
+    allowed: set[int] | None = None
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            allowed = set(os.sched_getaffinity(0))
+        except OSError:
+            pass
+    topology: set[tuple[str, str]] = set()
+    for path in Path("/sys/devices/system/cpu").glob("cpu[0-9]*"):
+        suffix = path.name[3:]
+        if not suffix.isdigit() or (allowed is not None and int(suffix) not in allowed):
+            continue
+        core = _read_text(path / "topology/core_id")
+        package = _read_text(path / "topology/physical_package_id") or "0"
+        if core is not None:
+            topology.add((package, core))
+    return len(topology) or None
+
+
 def host_metadata() -> dict[str, Any]:
     """Capture reproducibility context without making optional probes fatal."""
     host: dict[str, Any] = {
@@ -163,6 +183,7 @@ def host_metadata() -> dict[str, Any]:
         "logical_cpus": os.cpu_count(),
     }
     if platform.system() == "Linux":
+        host["physical_cpus"] = physical_core_count()
         cpuinfo = _read_text(Path("/proc/cpuinfo"))
         host["cpu"] = parse_proc_cpuinfo(cpuinfo) if cpuinfo else {}
         host["memory"] = linux_memory_provenance()
@@ -216,6 +237,84 @@ def configurations(threads: list[int], caches: list[int], contexts: list[int]) -
         {"threads": thread_count, "cache_mib": cache_mib, "context": context}
         for thread_count, cache_mib, context in itertools.product(threads, caches, contexts)
     ]
+
+
+def auto_tuning_plan(host: dict[str, Any]) -> dict[str, Any]:
+    """Build a bounded, conservative, staged tuning plan from observed resources.
+
+    The cache ceiling is at most one quarter of currently available host/cgroup
+    headroom, capped at 2 GiB. This is a candidate bound, not a proof that a
+    model/context fits: the model's non-expert weights, KV and scratch buffers
+    still consume memory during the actual benchmark.
+    """
+    logical = host.get("logical_cpus")
+    physical = host.get("physical_cpus")
+    cpu_count = physical if isinstance(physical, int) and physical > 0 else logical
+    cpu_count = max(1, cpu_count if isinstance(cpu_count, int) and cpu_count > 0 else 1)
+    threads = sorted({1, min(2, cpu_count), min(4, cpu_count)})
+
+    memory = host.get("memory") if isinstance(host.get("memory"), dict) else {}
+    headroom = memory.get("effective_headroom_bytes")
+    if not isinstance(headroom, int) or headroom < 0:
+        headroom = memory.get("host_available_bytes")
+    if not isinstance(headroom, int) or headroom < 0:
+        headroom = None
+
+    mib = 1024 * 1024
+    gib = 1024 * mib
+    if headroom is None:
+        cache_limit_mib = 0
+        contexts = [4096]
+    else:
+        cache_limit_mib = min(2048, (headroom // 4 // mib // 64) * 64)
+        if headroom < 2 * gib:
+            contexts = [2048]
+        elif headroom < 4 * gib:
+            contexts = [2048, 4096]
+        elif headroom < 8 * gib:
+            contexts = [4096, 8192]
+        else:
+            contexts = [4096, 8192, 16384]
+
+    caches = list(dict.fromkeys(
+        value for value in (0, min(128, cache_limit_mib),
+                            min(512, cache_limit_mib), cache_limit_mib)
+    ))
+    base_context = contexts[0]
+    base_threads = min(2, cpu_count)
+    configs: list[dict[str, int]] = []
+
+    def add(threads_value: int, cache_value: int, context_value: int) -> None:
+        item = {"threads": threads_value, "cache_mib": cache_value, "context": context_value}
+        if item not in configs:
+            configs.append(item)
+
+    # One-variable-at-a-time stages keep this small enough to run on a laptop:
+    # thread scaling, then cache sizing, then context capacity.
+    add(1, 0, base_context)
+    for count in threads:
+        add(count, 0, base_context)
+    for cache in caches:
+        add(base_threads, cache, base_context)
+    context_cache = caches[1] if len(caches) > 1 else 0
+    for context in contexts:
+        add(base_threads, context_cache, context)
+
+    return {
+        "method": "staged_one_variable_at_a_time",
+        "detected_physical_cpus": cpu_count,
+        "effective_headroom_bytes": headroom,
+        "expert_cache_limit_mib": cache_limit_mib,
+        "cache_candidate_mib": caches,
+        "thread_candidates": threads,
+        "context_candidates": contexts,
+        "configurations": configs,
+        "safety_note": (
+            "Cache limit is only a conservative fraction of current available memory. "
+            "Actual fit also depends on resident model weights, context KV, graph buffers, "
+            "other processes and changing cgroup pressure."
+        ),
+    }
 
 
 def command_for(
@@ -313,7 +412,11 @@ def execute(args: argparse.Namespace) -> int:
     out = args.out.expanduser().resolve()
     if not model.is_file() or not os.access(model, os.R_OK):
         raise ValueError(f"readable model file required: {model}")
-    if not binary.is_file() or not os.access(binary, os.X_OK):
+    if args.plan_only and not args.auto:
+        raise ValueError("--plan-only requires --auto")
+    if args.auto and any(value is not None for value in (args.threads, args.cache_mib, args.contexts)):
+        raise ValueError("--auto cannot be combined with explicit --threads, --cache-mib, or --contexts")
+    if not args.plan_only and (not binary.is_file() or not os.access(binary, os.X_OK)):
         raise ValueError(f"executable KILN binary required: {binary}")
     if out.exists():
         raise ValueError(f"output path already exists; choose a new directory: {out}")
@@ -336,17 +439,27 @@ def execute(args: argparse.Namespace) -> int:
             raise ValueError(f"prompt file must not be empty: {prompt_file}")
         prompt_file_sha256 = hashlib.sha256(prompt_bytes).hexdigest()
 
-    matrix = configurations(args.threads, args.cache_mib, args.contexts)
+    host = host_metadata()
+    plan = auto_tuning_plan(host) if args.auto else None
+    if args.auto:
+        matrix = plan["configurations"]
+    else:
+        matrix = configurations(
+            args.threads if args.threads is not None else [2, 4],
+            args.cache_mib if args.cache_mib is not None else [512, 2048],
+            args.contexts if args.contexts is not None else [4096],
+        )
     out.mkdir(parents=True, mode=0o700)
     summary: dict[str, Any] = {
         "schema_version": 1,
-        "status": "running",
+        "status": "planned" if args.plan_only else "running",
         "model": str(model),
         "model_size_bytes": model.stat().st_size,
-        "model_sha256": sha256_file(model),
+        "model_sha256": None if args.plan_only else sha256_file(model),
         "kiln_binary": str(binary),
-        "kiln_binary_sha256": sha256_file(binary),
-        "host": host_metadata(),
+        "kiln_binary_sha256": None if args.plan_only else sha256_file(binary),
+        "host": host,
+        "automatic_plan": plan,
         "prompt": prompt,
         "prompt_file_sha256": prompt_file_sha256,
         "tokens": args.tokens,
@@ -359,6 +472,12 @@ def execute(args: argparse.Namespace) -> int:
         "results": [],
     }
     (out / "provenance.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    summary["configuration_count"] = len(matrix)
+    if args.plan_only:
+        summary["status"] = "planned"
+        write_summary(out, summary)
+        print(f"MoE tuning plan written: {out}")
+        return 0
 
     baseline: list[str] | None = None
     failed = False
@@ -408,10 +527,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--kiln-bin", type=Path, default=ROOT / "target/release/kiln")
-    parser.add_argument("--threads", type=lambda raw: parse_int_list(raw, name="threads"), default=[2, 4])
+    parser.add_argument("--auto", action="store_true",
+                        help="derive a conservative staged matrix from CPU topology and cgroup-aware memory")
+    parser.add_argument("--plan-only", action="store_true",
+                        help="write the detected-resource plan without running KILN; requires --auto")
+    parser.add_argument("--threads", type=lambda raw: parse_int_list(raw, name="threads"), default=None)
     parser.add_argument("--cache-mib", type=lambda raw: parse_int_list(raw, name="cache-mib", allow_zero=True),
-                        default=[512, 2048])
-    parser.add_argument("--contexts", type=lambda raw: parse_int_list(raw, name="contexts"), default=[4096])
+                        default=None)
+    parser.add_argument("--contexts", type=lambda raw: parse_int_list(raw, name="contexts"), default=None)
     parser.add_argument("--tokens", type=int, default=128)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
