@@ -1020,7 +1020,12 @@ async function autoStartRecommended(candidates) {
 }
 
 async function searchModels(query) {
-  if (state.modelActionBusy || !query.trim()) return;
+  if (state.modelActionBusy) return;
+  if (!query.trim()) {
+    $("#model-library-status").textContent = "Enter a model name or Hugging Face repository before searching.";
+    $("#model-search-query").focus();
+    return;
+  }
   state.modelActionBusy = true;
   setModelActionState(true, "Searching Hugging Face for public GGUF models…");
   $("#model-search-button").disabled = true;

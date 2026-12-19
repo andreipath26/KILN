@@ -213,6 +213,31 @@ async function main() {
     assert.equal(await page.locator(".message.user").count(), 1);
 
     await page.getByRole("tab", { name: "Models" }).click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await page.locator("#model-library-status")
+      .getByText("Enter a model name or Hugging Face repository before searching.", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "model-search-query",
+      "empty model search explains the required input and returns focus to the query field");
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to Models must hide the Chat panel");
+    assert.equal(await page.locator("#panel-models").isVisible(), true,
+      "switching to Models must show the Models panel");
+    await page.getByRole("tab", { name: "Activity" }).click();
+    assert.equal(await page.locator("#panel-activity").isVisible(), true,
+      "switching to Activity must show the Activity panel");
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to Activity must hide the Chat panel");
+    await page.getByRole("tab", { name: "System details" }).click();
+    assert.equal(await page.locator("#panel-advanced").isVisible(), true,
+      "switching to System details must show the details panel");
+    assert.equal(await page.locator("#panel-simple").isVisible(), false,
+      "switching to System details must hide the Chat panel");
+    await page.locator("#active-model-chip").click();
+    assert.equal(await page.getByRole("tab", { name: "Models" }).getAttribute("aria-selected"), "true",
+      "the top model selector must open Models");
+    assert.equal(await page.locator("#panel-models").isVisible(), true,
+      "the top model selector must show the Models panel");
+
     // Only the verified eligible MoE fixture offers the experimental action.
     assert.equal(await page.getByRole("button", {name:"Try streaming"}).count(),1);
     await page.locator("#model-search-query").fill("tiny model");
@@ -306,6 +331,14 @@ async function main() {
     await installApiMocks(backupPage);
     await backupPage.goto(baseUrl, { waitUntil: "networkidle" });
     await backupPage.getByRole("tab", { name: "Activity" }).click();
+    await backupPage.getByRole("button", { name: "Clear activity" }).click();
+    await backupPage.locator("#activity-list")
+      .getByText("KILN activity will appear here as you use the app.", { exact: true }).waitFor();
+    assert.equal(
+      await backupPage.evaluate(() => localStorage.getItem("kiln.ui.activity.v1")),
+      null,
+      "Clear activity removes persisted activity entries",
+    );
     backupPage.on("dialog", (dialog) => dialog.accept());
 
     const legacyBackup = conversationBackup([], [{
