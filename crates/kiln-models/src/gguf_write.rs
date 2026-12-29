@@ -74,6 +74,7 @@ fn dtype_to_u32(t: GgufType) -> u32 {
         GgufType::Q6_K => 14,
         GgufType::Q8_K => 15,
         GgufType::Tq1_0 => 34,  // GGML_TYPE_TQ1_0 in llama.cpp v0.5.0
+        GgufType::Ptq1_0 => crate::gguf::GGUF_TYPE_PTQ1_0,
         GgufType::Unknown(v) => v,
     }
 }
