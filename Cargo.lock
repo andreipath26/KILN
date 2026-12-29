@@ -905,6 +905,7 @@ dependencies = [
  "cc",
  "kiln-core",
  "kiln-io",
+ "kiln-kernels",
  "kiln-mem",
  "kiln-models",
  "libloading",
