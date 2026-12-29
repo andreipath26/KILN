@@ -70,14 +70,13 @@ fn checked_tensor_bytes(info: &GgufTensorInfo) -> Option<u64> {
     let row_bytes = match info.dtype {
         GgufType::F32 => row_width.checked_mul(4)?,
         GgufType::F16 => row_width.checked_mul(2)?,
-        GgufType::Tq1_0 => row_width.checked_add(4)? / 5,
         GgufType::Unknown(_) => return None,
         ref dtype => {
             let block = dtype.block_size()?;
             let bytes = dtype.block_bytes()?;
             // Avoid accepting a partial block that the pinned native format
             // cannot decode as a valid row. GGUF quantized row width must be
-            // an integral number of blocks, except for KILN TQ1.0 packing.
+            // an integral number of blocks.
             if row_width % block != 0 { return None; }
             row_width.checked_div(block)?.checked_mul(bytes)?
         }
@@ -424,7 +423,7 @@ mod tests {
     #[test]
     fn resolves_exact_tq1_and_q4k_source_ranges_without_repacking() {
         let tensors=vec![
-            tensor("blk.0.expert.0",0,&[5,10],GgufType::Tq1_0),
+            tensor("blk.0.expert.0",0,&[256,2],GgufType::Tq1_0),
             tensor("blk.0.expert.1",128,&[256],GgufType::Q4_K),
         ];
         let selections=[
@@ -433,21 +432,26 @@ mod tests {
         ];
         let result=resolve_expert_tensor_components(&tensors,1024,4096,&selections).unwrap();
         assert_eq!(result.components.len(),2);
-        assert_eq!(result.components[0].byte_length,10);
+        assert_eq!(result.components[0].byte_length,108);
         assert_eq!(result.components[1].byte_length,144);
         assert_eq!(result.components[0].source_byte_offset,1024);
         assert_eq!(result.components[1].source_byte_offset,1152);
     }
     #[test]
-    fn tq1_partial_rows_count_each_row_separately() {
-        let src=[tensor("packed",0,&[6,3],GgufType::Tq1_0)];
+    fn tq1_and_ptq1_require_complete_blocks() {
+        let tq1_partial=[tensor("packed",0,&[255,2],GgufType::Tq1_0)];
+        let ptq1_partial=[tensor("packed_ptq",0,&[127,2],GgufType::Ptq1_0)];
+        let ptq1_valid=[tensor("packed_ptq",0,&[128,2],GgufType::Ptq1_0)];
         let names=[NamedExpertTensor {
             layer:0,expert_id:0,tensor_name:"packed".into(),
         }];
-        let map=resolve_expert_tensor_components(&src,0,128,&names).unwrap();
-        // Three 6-trit rows each require ceil(6/5)=2 bytes; not
-        // ceil(18/5)=4 total bytes.
-        assert_eq!(map.components[0].byte_length,6);
+        let ptq_names=[NamedExpertTensor {
+            layer:0,expert_id:0,tensor_name:"packed_ptq".into(),
+        }];
+        assert!(resolve_expert_tensor_components(&tq1_partial,0,4096,&names).is_err());
+        assert!(resolve_expert_tensor_components(&ptq1_partial,0,4096,&ptq_names).is_err());
+        let map=resolve_expert_tensor_components(&ptq1_valid,0,4096,&ptq_names).unwrap();
+        assert_eq!(map.components[0].byte_length,56);
     }
 
     #[test]

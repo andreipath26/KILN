@@ -119,7 +119,6 @@ fn checked_tensor_byte_length(tensor: &GgufTensorInfo) -> Option<u64> {
     let row_bytes = match tensor.dtype {
         GgufType::F16 => width.checked_mul(2)?,
         GgufType::F32 => width.checked_mul(4)?,
-        GgufType::Tq1_0 => width.checked_add(4)? / 5,
         GgufType::Unknown(_) => return None,
         ref dtype => {
             let block = dtype.block_size()?;
@@ -504,7 +503,9 @@ mod tests {
         assert_eq!(checked_tensor_byte_length(&partial),None);
         assert_eq!(checked_tensor_byte_length(&tensor(GgufType::Unknown(42),vec![256,8],0)),None);
         assert_eq!(checked_tensor_byte_length(&tensor(GgufType::F32,vec![u64::MAX,4],0)),None);
-        assert_eq!(checked_tensor_byte_length(&tensor(GgufType::Tq1_0,vec![9,2],0)),Some(4));
+        assert_eq!(checked_tensor_byte_length(&tensor(GgufType::Tq1_0,vec![9,2],0)),None);
+        assert_eq!(checked_tensor_byte_length(&tensor(GgufType::Tq1_0,vec![256,2],0)),Some(108));
+        assert_eq!(checked_tensor_byte_length(&tensor(GgufType::Ptq1_0,vec![128,2],0)),Some(56));
     }
 
     #[test]

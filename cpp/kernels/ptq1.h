@@ -73,6 +73,33 @@ int ptq1_avx2_gemm_row(
     float* output
 );
 
+/* Multi-row scalar reference GEMM (OS-03):
+ * weights: N rows of (k / 128) block_ptq1_0 blocks.
+ * activations: M rows of k floats.
+ * output: M rows of N floats (output[m * n + j] = dot(weights[j], activations[m])).
+ * Returns 0 on success, non-zero on error.
+ */
+int ptq1_scalar_gemm(
+    const block_ptq1_0* weights,
+    const float* activations,
+    size_t m,
+    size_t n,
+    size_t k,
+    float* output
+);
+
+/* Multi-row AVX2+FMA+F16C GEMM with M=1, small-M (2..8), and tiled GEMM (M>8) paths (OS-03).
+ * Falls back to ptq1_scalar_gemm on non-AVX2 targets.
+ */
+int ptq1_avx2_gemm(
+    const block_ptq1_0* weights,
+    const float* activations,
+    size_t m,
+    size_t n,
+    size_t k,
+    float* output
+);
+
 #ifdef __cplusplus
 }
 #endif

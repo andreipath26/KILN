@@ -51,6 +51,24 @@ extern "C" {
         k: usize,
         output: *mut c_float,
     ) -> c_int;
+    #[link_name = "ptq1_scalar_gemm"]
+    fn ffi_ptq1_scalar_gemm(
+        weights: *const u8,
+        activations: *const c_float,
+        m: usize,
+        n: usize,
+        k: usize,
+        output: *mut c_float,
+    ) -> c_int;
+    #[link_name = "ptq1_avx2_gemm"]
+    fn ffi_ptq1_avx2_gemm(
+        weights: *const u8,
+        activations: *const c_float,
+        m: usize,
+        n: usize,
+        k: usize,
+        output: *mut c_float,
+    ) -> c_int;
 
     // OpenSet-LLM KV cache quantization (OS-06)
     #[link_name = "kvq_quantize_row_scalar"]
@@ -620,6 +638,72 @@ pub fn ptq1_avx2_gemm(weights: &[u8], activations: &[f32], k: usize) -> f32 {
         }
     }
     ptq1_scalar_gemm(weights, activations, k)
+}
+
+/// Multi-row PTQ1_0 scalar reference GEMM (OS-03).
+///
+/// Computes `output[m][n]` = `activations[m][k] * weights[n][k]^T`.
+pub fn ptq1_scalar_gemm_mat(
+    weights: &[u8],
+    activations: &[f32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Vec<f32> {
+    if m == 0 || n == 0 {
+        return Vec::new();
+    }
+    if k == 0 {
+        return vec![0.0f32; m * n];
+    }
+    assert!(k % 128 == 0, "kiln_kernels::ptq1_scalar_gemm_mat: k must be a multiple of 128, got {}", k);
+    let required_weights = n.checked_mul((k / 128) * 28).expect("weights size overflow");
+    let required_acts = m.checked_mul(k).expect("activations size overflow");
+    assert!(weights.len() >= required_weights, "kiln_kernels::ptq1_scalar_gemm_mat: insufficient weights");
+    assert!(activations.len() >= required_acts, "kiln_kernels::ptq1_scalar_gemm_mat: insufficient activations");
+    let mut out = vec![0.0f32; m * n];
+    let rc = unsafe {
+        ffi_ptq1_scalar_gemm(weights.as_ptr(), activations.as_ptr(), m, n, k, out.as_mut_ptr())
+    };
+    assert_eq!(rc, 0, "kiln_kernels::ptq1_scalar_gemm_mat: C kernel returned {}", rc);
+    out
+}
+
+/// Multi-row PTQ1_0 GEMM with runtime AVX2+FMA+F16C dispatch (M=1, small-M 2..8, tiled GEMM >8)
+/// and automatic scalar fallback (OS-03).
+pub fn ptq1_gemm_mat(
+    weights: &[u8],
+    activations: &[f32],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Vec<f32> {
+    if m == 0 || n == 0 {
+        return Vec::new();
+    }
+    if k == 0 {
+        return vec![0.0f32; m * n];
+    }
+    assert!(k % 128 == 0, "kiln_kernels::ptq1_gemm_mat: k must be a multiple of 128, got {}", k);
+    let required_weights = n.checked_mul((k / 128) * 28).expect("weights size overflow");
+    let required_acts = m.checked_mul(k).expect("activations size overflow");
+    assert!(weights.len() >= required_weights, "kiln_kernels::ptq1_gemm_mat: insufficient weights");
+    assert!(activations.len() >= required_acts, "kiln_kernels::ptq1_gemm_mat: insufficient activations");
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        if is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+        {
+            let mut out = vec![0.0f32; m * n];
+            let rc = unsafe {
+                ffi_ptq1_avx2_gemm(weights.as_ptr(), activations.as_ptr(), m, n, k, out.as_mut_ptr())
+            };
+            assert_eq!(rc, 0, "kiln_kernels::ptq1_gemm_mat: C kernel returned {}", rc);
+            return out;
+        }
+    }
+    ptq1_scalar_gemm_mat(weights, activations, m, n, k)
 }
 
 /// Block size in bytes for a KVQ row of 256 values: 4-byte f32 gain + 32 * bits bytes of codes.
@@ -1484,6 +1568,49 @@ mod tests {
     fn ptq1_short_weights_panics() {
         let r = std::panic::catch_unwind(|| ptq1_scalar_gemm(&[0u8; 20], &[0.0f32; 128], 128));
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn ptq1_gemm_mat_differential_across_shapes() {
+        let mut seed: u64 = 0x9E3779B97F4A7C15;
+        let next_f32 = |s: &mut u64| -> f32 {
+            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*s >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+
+        // Cover M=1, small-M (3), tiled GEMM with tail (11), odd N (1, 5, 9), and K=128/256/384.
+        for &(m, n, k) in &[(1, 5, 128), (3, 7, 256), (11, 9, 384)] {
+            let blocks_per_row = k / 128;
+            let mut weights = Vec::with_capacity(n * blocks_per_row * 28);
+            for _ in 0..(n * blocks_per_row) {
+                weights.extend_from_slice(&helper_random_ptq1_block(&mut seed));
+            }
+            let activations: Vec<f32> = (0..(m * k)).map(|_| next_f32(&mut seed)).collect();
+
+            let scalar_out = ptq1_scalar_gemm_mat(&weights, &activations, m, n, k);
+            let avx2_out = ptq1_gemm_mat(&weights, &activations, m, n, k);
+            assert_eq!(scalar_out.len(), m * n);
+            assert_eq!(avx2_out.len(), m * n);
+
+            for idx in 0..(m * n) {
+                let s = scalar_out[idx];
+                let a = avx2_out[idx];
+                let diff = (s - a).abs();
+                let rel = diff / s.abs().max(1e-6);
+                assert!(
+                    diff < 1e-2 || rel < 1e-3,
+                    "ptq1_gemm_mat mismatch at m={}, n={}, k={}, idx={}: scalar={} vs avx2={}",
+                    m, n, k, idx, s, a
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ptq1_gemm_mat_zero_dims() {
+        assert!(ptq1_scalar_gemm_mat(&[], &[], 0, 4, 128).is_empty());
+        assert!(ptq1_gemm_mat(&[], &[], 4, 0, 128).is_empty());
+        assert_eq!(ptq1_gemm_mat(&[], &[], 2, 3, 0), vec![0.0f32; 6]);
     }
 
     #[test]

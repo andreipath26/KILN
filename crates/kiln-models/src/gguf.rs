@@ -374,8 +374,14 @@ pub enum GgufType {
     Q6_K,
     Q8_K,
     Tq1_0,
+    /// OpenSet-LLM / Bonsai-2-27B packed ternary format (128 weights, 28 bytes).
+    /// Explicitly separated from GGML_TYPE_TQ1_0 (34) using a non-colliding ID.
+    Ptq1_0,
     Unknown(u32),
 }
+
+/// Non-colliding GGUF type ID for PTQ1_0 (outside GGML_TYPE_COUNT = 43).
+pub const GGUF_TYPE_PTQ1_0: u32 = 134;
 
 impl GgufType {
     pub fn from_u32(v: u32) -> Self {
@@ -395,8 +401,14 @@ impl GgufType {
             14 => GgufType::Q6_K,
             15 => GgufType::Q8_K,
             34 => GgufType::Tq1_0,
+            GGUF_TYPE_PTQ1_0 => GgufType::Ptq1_0,
             other => GgufType::Unknown(other),
         }
+    }
+
+    /// Returns true if a type ID collides with standard GGML type IDs (0..43).
+    pub fn is_standard_ggml_id(id: u32) -> bool {
+        id < 43
     }
 
     /// The number of weights per block for this type.
@@ -409,6 +421,7 @@ impl GgufType {
             GgufType::Q2_K | GgufType::Q3_K => Some(256),
             GgufType::Q4_K | GgufType::Q5_K => Some(256),
             GgufType::Q6_K | GgufType::Q8_K | GgufType::Tq1_0 => Some(256),
+            GgufType::Ptq1_0 => Some(128),
             _ => None,
         }
     }
@@ -429,6 +442,7 @@ impl GgufType {
             GgufType::Q6_K => Some(210),  // 256 weights at 6.5625 bits
             GgufType::Q8_K => Some(292),  // 256 weights at 8.0 bits
             GgufType::Tq1_0 => Some(54),  // GGML TQ1_0: 48 qs + 4 qh + fp16 scale
+            GgufType::Ptq1_0 => Some(28), // PTQ1_0: 24 qs + 2 qh + fp16 scale
             _ => None,
         }
     }
@@ -439,7 +453,7 @@ impl GgufType {
         match self {
             GgufType::F32 => Some(4),
             GgufType::F16 => Some(2),
-            GgufType::Tq1_0 => None,
+            GgufType::Tq1_0 | GgufType::Ptq1_0 => None,
             GgufType::Q4_0 | GgufType::Q4_1 => None,
             GgufType::Q5_0 | GgufType::Q5_1 => None,
             GgufType::Q8_0 | GgufType::Q8_1 => None,
@@ -863,11 +877,26 @@ mod tests {
         assert_eq!(tensor(vec![255,2],GgufType::Q4_K).byte_size(),None);
         assert_eq!(tensor(vec![256,2],GgufType::Tq1_0).byte_size(),Some(108));
         assert_eq!(tensor(vec![255,2],GgufType::Tq1_0).byte_size(),None);
+        assert_eq!(tensor(vec![128,2],GgufType::Ptq1_0).byte_size(),Some(56));
+        assert_eq!(tensor(vec![127,2],GgufType::Ptq1_0).byte_size(),None);
         assert_eq!(tensor(vec![u64::MAX,2],GgufType::F32).byte_size(),None);
         assert_eq!(tensor(vec![0,2],GgufType::F16).byte_size(),None);
         let huge=tensor(vec![u64::MAX,2],GgufType::F16);
         assert_eq!(huge.checked_num_elements(),None);
         assert_eq!(huge.num_elements(),u64::MAX);
+    }
+
+    #[test]
+    fn ptq1_0_is_separate_from_tq1_0_and_non_colliding() {
+        assert_ne!(GgufType::from_u32(34), GgufType::Ptq1_0);
+        assert_eq!(GgufType::from_u32(34), GgufType::Tq1_0);
+        assert_eq!(GgufType::from_u32(GGUF_TYPE_PTQ1_0), GgufType::Ptq1_0);
+        assert!(!GgufType::is_standard_ggml_id(GGUF_TYPE_PTQ1_0));
+        assert!(GgufType::is_standard_ggml_id(34));
+        assert_eq!(GgufType::Ptq1_0.block_size(), Some(128));
+        assert_eq!(GgufType::Ptq1_0.block_bytes(), Some(28));
+        assert_eq!(GgufType::Tq1_0.block_size(), Some(256));
+        assert_eq!(GgufType::Tq1_0.block_bytes(), Some(54));
     }
 
     #[test]
