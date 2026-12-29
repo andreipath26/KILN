@@ -550,16 +550,19 @@ pub(crate) async fn ui_model_activate(
     Json(request): Json<ActivateModelRequest>,
 ) -> Result<Json<Value>, ErrorResponse> {
     let path = PathBuf::from(request.path);
-    let canonical = std::fs::canonicalize(&path)
-        .map_err(|_| error_response((StatusCode::NOT_FOUND, "model path is not readable".into())))?;
-    // Fail before allocation when a split model is incomplete; always enter
-    // llama.cpp through shard 1 rather than whichever shard the UI clicked.
-    let entrypoint = kiln_models::library::normalize_gguf_load_path(&canonical)
+    // Keep the user-visible GGUF filename through split validation. Hugging
+    // Face snapshot symlinks point at content-addressed blobs whose names do
+    // not contain the shard number.
+    let entrypoint = kiln_models::library::normalize_gguf_load_path(&path)
         .map_err(|e| error_response((StatusCode::UNPROCESSABLE_ENTITY, e)))?;
+    let canonical_entrypoint = std::fs::canonicalize(&entrypoint)
+        .map_err(|_| error_response((StatusCode::NOT_FOUND, "model path is not readable".into())))?;
     let models = tokio::task::spawn_blocking(|| kiln_models::library::discover_models(&[]))
         .await
         .map_err(|e| error_response((StatusCode::INTERNAL_SERVER_ERROR, format!("model scan failed: {e}"))))?;
-    if !models.iter().any(|model| std::fs::canonicalize(&model.path).ok().as_ref() == Some(&canonical)) {
+    if !models.iter().any(|model| {
+        std::fs::canonicalize(&model.path).ok().as_ref() == Some(&canonical_entrypoint)
+    }) {
         return Err(error_response((StatusCode::FORBIDDEN, "model must be a structurally valid GGUF in a discovered model location".into())));
     }
     let force_stream = match request.mode.as_deref() {
