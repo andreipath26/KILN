@@ -408,7 +408,7 @@ impl GgufType {
             GgufType::Q8_0 | GgufType::Q8_1 => Some(32),
             GgufType::Q2_K | GgufType::Q3_K => Some(256),
             GgufType::Q4_K | GgufType::Q5_K => Some(256),
-            GgufType::Q6_K | GgufType::Q8_K => Some(256),
+            GgufType::Q6_K | GgufType::Q8_K | GgufType::Tq1_0 => Some(256),
             _ => None,
         }
     }
@@ -428,6 +428,7 @@ impl GgufType {
             GgufType::Q5_K => Some(176),  // 256 weights at 5.5 bits
             GgufType::Q6_K => Some(210),  // 256 weights at 6.5625 bits
             GgufType::Q8_K => Some(292),  // 256 weights at 8.0 bits
+            GgufType::Tq1_0 => Some(54),  // GGML TQ1_0: 48 qs + 4 qh + fp16 scale
             _ => None,
         }
     }
@@ -482,7 +483,10 @@ impl GgufTensorInfo {
         let row_bytes = match self.dtype {
             GgufType::F32 => width.checked_mul(4)?,
             GgufType::F16 => width.checked_mul(2)?,
-            GgufType::Tq1_0 => width.checked_add(4)? / 5,
+            GgufType::Tq1_0 => {
+                if width % 256 != 0 { return None; }
+                (width / 256).checked_mul(54)?
+            },
             GgufType::Unknown(_) => return None,
             ref t => {
                 let block = t.block_size()?;
@@ -857,7 +861,8 @@ mod tests {
         };
         assert_eq!(tensor(vec![256,2],GgufType::Q4_K).byte_size(),Some(288));
         assert_eq!(tensor(vec![255,2],GgufType::Q4_K).byte_size(),None);
-        assert_eq!(tensor(vec![6,2],GgufType::Tq1_0).byte_size(),Some(4));
+        assert_eq!(tensor(vec![256,2],GgufType::Tq1_0).byte_size(),Some(108));
+        assert_eq!(tensor(vec![255,2],GgufType::Tq1_0).byte_size(),None);
         assert_eq!(tensor(vec![u64::MAX,2],GgufType::F32).byte_size(),None);
         assert_eq!(tensor(vec![0,2],GgufType::F16).byte_size(),None);
         let huge=tensor(vec![u64::MAX,2],GgufType::F16);
@@ -876,20 +881,20 @@ mod tests {
 
     #[test]
     fn parse_tensor_table_tq1_0() {
-        // A TQ1_0 tensor with 10 elements -> (10 + 4) / 5 = 2 bytes
+        // A TQ1_0 tensor with 256 elements occupies one standard 54-byte block.
         let mut buf = Vec::new();
         buf.extend_from_slice(&4u64.to_le_bytes());
         buf.extend_from_slice(b"tern");
         buf.extend_from_slice(&1u32.to_le_bytes());
-        buf.extend_from_slice(&10u64.to_le_bytes());
+        buf.extend_from_slice(&256u64.to_le_bytes());
         buf.extend_from_slice(&34u32.to_le_bytes()); // Tq1_0
         buf.extend_from_slice(&0u64.to_le_bytes());
 
         let (tensors, _) = parse_tensor_table(&buf, 0, 1).unwrap();
         let t = &tensors[0];
         assert_eq!(t.dtype, GgufType::Tq1_0);
-        assert_eq!(t.num_elements(), 10);
-        assert_eq!(t.byte_size(), Some(2));
+        assert_eq!(t.num_elements(), 256);
+        assert_eq!(t.byte_size(), Some(54));
     }
 
     #[test]
@@ -950,20 +955,20 @@ mod tests {
         buf.extend_from_slice(key);
         buf.extend_from_slice(&4u32.to_le_bytes()); // Uint32
         buf.extend_from_slice(&32u32.to_le_bytes());
-        // Tensor table: 1 tensor "w", 1 dim [10], TQ1_0, offset 0
+        // Tensor table: 1 tensor "w", 1 dim [256], TQ1_0, offset 0
         let tensor_name = b"w";
         buf.extend_from_slice(&(tensor_name.len() as u64).to_le_bytes());
         buf.extend_from_slice(tensor_name);
         buf.extend_from_slice(&1u32.to_le_bytes());
-        buf.extend_from_slice(&10u64.to_le_bytes());
+        buf.extend_from_slice(&256u64.to_le_bytes());
         buf.extend_from_slice(&34u32.to_le_bytes()); // Tq1_0
         buf.extend_from_slice(&0u64.to_le_bytes());
         // Pad to alignment 32
         while buf.len() % 32 != 0 {
             buf.push(0);
         }
-        // Tensor data: 2 bytes for 10 trits
-        buf.extend_from_slice(&[0x11, 0x22]);
+        // Tensor data: one standard TQ1_0 block (54 bytes).
+        buf.extend_from_slice(&[0x11; 54]);
 
         let mut p = std::env::temp_dir();
         p.push(format!("kiln_gguf_test_{}_{}.gguf", name, std::process::id()));
@@ -980,11 +985,10 @@ mod tests {
         assert_eq!(g.metadata_u32("general.alignment"), Some(32));
         let t = g.tensor("w").unwrap();
         assert_eq!(t.dtype, GgufType::Tq1_0);
-        assert_eq!(t.shape, vec![10]);
+        assert_eq!(t.shape, vec![256]);
         let bytes = g.tensor_bytes("w").unwrap();
-        assert_eq!(bytes.len(), 2);
-        assert_eq!(bytes[0], 0x11);
-        assert_eq!(bytes[1], 0x22);
+        assert_eq!(bytes.len(), 54);
+        assert!(bytes.iter().all(|byte| *byte == 0x11));
         std::fs::remove_file(&path).ok();
     }
 
