@@ -91,6 +91,22 @@ extern "C" {
         bits: c_int,
         result: *mut c_float,
     ) -> c_int;
+    #[link_name = "kvq_dequant_add_scaled_scalar"]
+    fn ffi_kvq_dequant_add_scaled_scalar(
+        vx: *const u8,
+        weight: c_float,
+        out: *mut c_float,
+        k: i64,
+        bits: c_int,
+    ) -> c_int;
+    #[link_name = "kvq_dequant_add_scaled_avx2"]
+    fn ffi_kvq_dequant_add_scaled_avx2(
+        vx: *const u8,
+        weight: c_float,
+        out: *mut c_float,
+        k: i64,
+        bits: c_int,
+    ) -> c_int;
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
@@ -706,21 +722,27 @@ pub fn ptq1_gemm_mat(
     ptq1_scalar_gemm_mat(weights, activations, m, n, k)
 }
 
+#[inline]
+fn kvq_valid_bits(bits: usize) -> bool {
+    matches!(bits, 4 | 5 | 6 | 8)
+}
+
 /// Block size in bytes for a KVQ row of 256 values: 4-byte f32 gain + 32 * bits bytes of codes.
 pub fn kvq_block_size(bits: usize) -> usize {
     match bits {
         4 => 132,
         5 => 164,
         6 => 196,
-        _ => panic!("kiln_kernels::kvq_block_size: unsupported bits {}, expected 4, 5, or 6", bits),
+        8 => 260,
+        _ => panic!("kiln_kernels::kvq_block_size: unsupported bits {}, expected 4, 5, 6, or 8", bits),
     }
 }
 
-/// Quantize a row of floats into Lloyd-Max unit Gaussian KV cache format (KV4, KV5, or KV6) (OS-06).
+/// Quantize a row of floats into KV cache format (KV4, KV5, KV6, or KV8) (OS-06).
 /// `x.len()` must be a non-zero multiple of 256. Dispatches to AVX2 if available.
 pub fn kvq_quantize(x: &[f32], bits: usize) -> Vec<u8> {
-    if bits < 4 || bits > 6 {
-        panic!("kiln_kernels::kvq_quantize: unsupported bits {}, expected 4, 5, or 6", bits);
+    if !kvq_valid_bits(bits) {
+        panic!("kiln_kernels::kvq_quantize: unsupported bits {}, expected 4, 5, 6, or 8", bits);
     }
     if x.is_empty() || x.len() % 256 != 0 {
         panic!("kiln_kernels::kvq_quantize: x.len() must be a non-zero multiple of 256, got {}", x.len());
@@ -745,8 +767,8 @@ pub fn kvq_quantize(x: &[f32], bits: usize) -> Vec<u8> {
 
 /// Scalar reference for KVQ quantization (OS-06).
 pub fn kvq_quantize_scalar(x: &[f32], bits: usize) -> Vec<u8> {
-    if bits < 4 || bits > 6 {
-        panic!("kiln_kernels::kvq_quantize_scalar: unsupported bits {}, expected 4, 5, or 6", bits);
+    if !kvq_valid_bits(bits) {
+        panic!("kiln_kernels::kvq_quantize_scalar: unsupported bits {}, expected 4, 5, 6, or 8", bits);
     }
     if x.is_empty() || x.len() % 256 != 0 {
         panic!("kiln_kernels::kvq_quantize_scalar: x.len() must be a non-zero multiple of 256, got {}", x.len());
@@ -763,8 +785,8 @@ pub fn kvq_quantize_scalar(x: &[f32], bits: usize) -> Vec<u8> {
 /// Compute dot product between a quantized KV row and a float query vector `y` (OS-06).
 /// `y.len()` must be a non-zero multiple of 256 and match the number of quantized elements.
 pub fn kvq_vec_dot(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
-    if bits < 4 || bits > 6 {
-        panic!("kiln_kernels::kvq_vec_dot: unsupported bits {}, expected 4, 5, or 6", bits);
+    if !kvq_valid_bits(bits) {
+        panic!("kiln_kernels::kvq_vec_dot: unsupported bits {}, expected 4, 5, 6, or 8", bits);
     }
     if y.is_empty() || y.len() % 256 != 0 {
         panic!("kiln_kernels::kvq_vec_dot: y.len() must be a non-zero multiple of 256, got {}", y.len());
@@ -813,8 +835,8 @@ pub fn kvq_vec_dot(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
 
 /// Scalar reference for KVQ dot product (OS-06).
 pub fn kvq_vec_dot_scalar(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
-    if bits < 4 || bits > 6 {
-        panic!("kiln_kernels::kvq_vec_dot_scalar: unsupported bits {}, expected 4, 5, or 6", bits);
+    if !kvq_valid_bits(bits) {
+        panic!("kiln_kernels::kvq_vec_dot_scalar: unsupported bits {}, expected 4, 5, 6, or 8", bits);
     }
     if y.is_empty() || y.len() % 256 != 0 {
         panic!("kiln_kernels::kvq_vec_dot_scalar: y.len() must be a non-zero multiple of 256, got {}", y.len());
@@ -843,11 +865,118 @@ pub fn kvq_vec_dot_scalar(quantized: &[u8], y: &[f32], bits: usize) -> f32 {
     result
 }
 
+/// Accumulate `weight * dequant(quantized)` into `out` (OS-06 fused attention V accumulation).
+pub fn kvq_dequant_add_scaled(quantized: &[u8], weight: f32, out: &mut [f32], bits: usize) {
+    if !kvq_valid_bits(bits) {
+        panic!("kiln_kernels::kvq_dequant_add_scaled: unsupported bits {}, expected 4, 5, 6, or 8", bits);
+    }
+    if out.is_empty() || out.len() % 256 != 0 {
+        panic!("kiln_kernels::kvq_dequant_add_scaled: out.len() must be a non-zero multiple of 256, got {}", out.len());
+    }
+    let required = (out.len() / 256) * kvq_block_size(bits);
+    assert!(quantized.len() >= required, "kvq_dequant_add_scaled: insufficient quantized bytes");
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            let rc = unsafe {
+                ffi_kvq_dequant_add_scaled_avx2(
+                    quantized.as_ptr(),
+                    weight,
+                    out.as_mut_ptr(),
+                    out.len() as i64,
+                    bits as c_int,
+                )
+            };
+            assert_eq!(rc, 0, "kvq_dequant_add_scaled: C kernel returned {}", rc);
+            return;
+        }
+    }
+    let rc = unsafe {
+        ffi_kvq_dequant_add_scaled_scalar(
+            quantized.as_ptr(),
+            weight,
+            out.as_mut_ptr(),
+            out.len() as i64,
+            bits as c_int,
+        )
+    };
+    assert_eq!(rc, 0, "kvq_dequant_add_scaled: C kernel returned {}", rc);
+}
+
 /// Safe helper for compressed KV attention (OS-06): quantizes float row `x`
-/// into `bits` (4, 5, or 6) and computes dot product with query vector `q`.
+/// into `bits` (4, 5, 6, or 8) and computes dot product with query vector `q`.
 pub fn kvq_quantize_and_dot(x: &[f32], q: &[f32], bits: usize) -> f32 {
     let quantized = kvq_quantize(x, bits);
     kvq_vec_dot(&quantized, q, bits)
+}
+
+/// Graph-local, thread-safe workspace for fused KVQ attention evaluation (OS-06).
+///
+/// Each concurrent graph/thread owns its own `KvqAttentionWorkspace` with no shared
+/// mutable state, guaranteeing concurrent graph isolation.
+#[derive(Debug, Default, Clone)]
+pub struct KvqAttentionWorkspace {
+    scores: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl KvqAttentionWorkspace {
+    pub fn new(max_seq_len: usize, head_dim: usize) -> Self {
+        Self {
+            scores: Vec::with_capacity(max_seq_len),
+            output: Vec::with_capacity(head_dim),
+        }
+    }
+
+    /// Evaluate single-head scaled dot-product attention directly over KVQ-quantized
+    /// K/V rows: `softmax(Q * K^T / sqrt(head_dim)) * V`.
+    /// `head_dim` must be a non-zero multiple of 256; `keys` and `values` must hold
+    /// `seq_len` contiguous quantized rows of `head_dim` elements at `bits` precision.
+    pub fn eval_single_head(
+        &mut self,
+        query: &[f32],
+        keys: &[u8],
+        values: &[u8],
+        seq_len: usize,
+        head_dim: usize,
+        bits: usize,
+    ) -> &[f32] {
+        assert!(seq_len > 0, "KvqAttentionWorkspace::eval_single_head: seq_len must be > 0");
+        assert!(head_dim > 0 && head_dim % 256 == 0, "head_dim must be a non-zero multiple of 256");
+        assert_eq!(query.len(), head_dim, "query length must equal head_dim");
+        let row_bytes = (head_dim / 256) * kvq_block_size(bits);
+        assert!(keys.len() >= seq_len * row_bytes, "insufficient quantized keys buffer");
+        assert!(values.len() >= seq_len * row_bytes, "insufficient quantized values buffer");
+
+        self.scores.resize(seq_len, 0.0f32);
+        let inv_sqrt_d = 1.0f32 / (head_dim as f32).sqrt();
+        let mut max_score = f32::NEG_INFINITY;
+        for t in 0..seq_len {
+            let k_row = &keys[t * row_bytes..(t + 1) * row_bytes];
+            let s = kvq_vec_dot(k_row, query, bits) * inv_sqrt_d;
+            self.scores[t] = s;
+            if s > max_score {
+                max_score = s;
+            }
+        }
+
+        let mut sum_exp = 0.0f32;
+        for s in &mut self.scores {
+            let p = (*s - max_score).exp();
+            *s = p;
+            sum_exp += p;
+        }
+        let inv_sum = if sum_exp > 0.0f32 { 1.0f32 / sum_exp } else { 0.0f32 };
+
+        self.output.resize(head_dim, 0.0f32);
+        self.output.fill(0.0f32);
+        for t in 0..seq_len {
+            let prob = self.scores[t] * inv_sum;
+            let v_row = &values[t * row_bytes..(t + 1) * row_bytes];
+            kvq_dequant_add_scaled(v_row, prob, &mut self.output, bits);
+        }
+        &self.output
+    }
 }
 
 #[cfg(test)]
@@ -1621,7 +1750,7 @@ mod tests {
             ((*s >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0
         };
 
-        for &bits in &[4usize, 5, 6] {
+        for &bits in &[4usize, 5, 6, 8] {
             for &k in &[256usize, 512, 1024] {
                 let x: Vec<f32> = (0..k).map(|_| next_f32(&mut seed)).collect();
                 let q: Vec<f32> = (0..k).map(|_| next_f32(&mut seed)).collect();
@@ -1652,10 +1781,106 @@ mod tests {
         let x: Vec<f32> = (0..256).map(|i| (i as f32 - 128.0) * 0.05).collect();
         let q: Vec<f32> = (0..256).map(|i| ((i * 3) % 50) as f32 * 0.1).collect();
 
-        for &bits in &[4usize, 5, 6] {
+        for &bits in &[4usize, 5, 6, 8] {
             let res = kvq_quantize_and_dot(&x, &q, bits);
             assert!(!res.is_nan() && !res.is_infinite());
         }
+    }
+
+    #[test]
+    fn kvq_fused_attention_matches_f32_reference() {
+        let mut seed: u64 = 0x123456789ABCDEF0;
+        let next_f32 = |s: &mut u64| -> f32 {
+            *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*s >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        let seq_len = 8usize;
+        let head_dim = 256usize;
+        let query: Vec<f32> = (0..head_dim).map(|_| next_f32(&mut seed)).collect();
+        let keys_f32: Vec<f32> = (0..seq_len * head_dim).map(|_| next_f32(&mut seed)).collect();
+        let vals_f32: Vec<f32> = (0..seq_len * head_dim).map(|_| next_f32(&mut seed)).collect();
+
+        // F32 reference attention
+        let inv_sqrt_d = 1.0f32 / (head_dim as f32).sqrt();
+        let mut scores = Vec::with_capacity(seq_len);
+        let mut max_s = f32::NEG_INFINITY;
+        for t in 0..seq_len {
+            let s: f32 = keys_f32[t * head_dim..(t + 1) * head_dim]
+                .iter()
+                .zip(&query)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                * inv_sqrt_d;
+            scores.push(s);
+            if s > max_s { max_s = s; }
+        }
+        let exps: Vec<f32> = scores.iter().map(|s| (*s - max_s).exp()).collect();
+        let sum_e: f32 = exps.iter().sum();
+        let mut ref_out = vec![0.0f32; head_dim];
+        for t in 0..seq_len {
+            let p = exps[t] / sum_e;
+            for d in 0..head_dim {
+                ref_out[d] += p * vals_f32[t * head_dim + d];
+            }
+        }
+
+        let cosine = |a: &[f32], b: &[f32]| -> f32 {
+            let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+            let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let nb: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+            dot / (na * nb)
+        };
+
+        let mut ws = KvqAttentionWorkspace::new(seq_len, head_dim);
+        for &(bits, min_cos) in &[(8usize, 0.999f32), (6, 0.99), (5, 0.97), (4, 0.90)] {
+            let mut q_keys = Vec::new();
+            let mut q_vals = Vec::new();
+            for t in 0..seq_len {
+                q_keys.extend_from_slice(&kvq_quantize(&keys_f32[t * head_dim..(t + 1) * head_dim], bits));
+                q_vals.extend_from_slice(&kvq_quantize(&vals_f32[t * head_dim..(t + 1) * head_dim], bits));
+            }
+            let out = ws.eval_single_head(&query, &q_keys, &q_vals, seq_len, head_dim, bits);
+            let sim = cosine(&ref_out, out);
+            assert!(sim >= min_cos, "KV{} attention cosine {} < {}", bits, sim, min_cos);
+        }
+    }
+
+    #[test]
+    fn kvq_fused_attention_concurrent_graph_isolation() {
+        let seq_len = 6usize;
+        let head_dim = 256usize;
+        let query: Vec<f32> = (0..head_dim).map(|i| ((i % 17) as f32 - 8.0) * 0.1).collect();
+        let keys_f32: Vec<f32> = (0..seq_len * head_dim).map(|i| ((i % 23) as f32 - 11.0) * 0.05).collect();
+        let vals_f32: Vec<f32> = (0..seq_len * head_dim).map(|i| ((i % 19) as f32 - 9.0) * 0.08).collect();
+
+        let mut q_keys = Vec::new();
+        let mut q_vals = Vec::new();
+        for t in 0..seq_len {
+            q_keys.extend_from_slice(&kvq_quantize(&keys_f32[t * head_dim..(t + 1) * head_dim], 8));
+            q_vals.extend_from_slice(&kvq_quantize(&vals_f32[t * head_dim..(t + 1) * head_dim], 8));
+        }
+
+        let mut baseline_ws = KvqAttentionWorkspace::new(seq_len, head_dim);
+        let expected = baseline_ws
+            .eval_single_head(&query, &q_keys, &q_vals, seq_len, head_dim, 8)
+            .to_vec();
+
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut ws = KvqAttentionWorkspace::new(seq_len, head_dim);
+                        for _ in 0..8 {
+                            let got = ws.eval_single_head(&query, &q_keys, &q_vals, seq_len, head_dim, 8);
+                            assert_eq!(got, expected.as_slice());
+                        }
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
     }
 
     #[test]

@@ -19,3 +19,4 @@ pub mod speculative;
 pub use speculative::{draft_ngram, NgramDraftConfig, MAX_DRAFT_TOKENS};
 
 pub use backends::moe_streamed::MoEStreamBackend;
+pub use kiln_kernels::{kvq_quantize, kvq_vec_dot, ptq1_gemm_mat, KvqAttentionWorkspace};

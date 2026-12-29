@@ -13,18 +13,44 @@
 #include <string.h>
 #include <math.h>
 
+static inline int kvq_valid_bits(int bits) {
+    return bits == 4 || bits == 5 || bits == 6 || bits == 8;
+}
+
 void kvq_quantize_row_scalar(const float* x, void* vy, int64_t k, int bits) {
-    if (x == NULL || vy == NULL || k <= 0 || (k % 256) != 0 || bits < 4 || bits > 6) {
+    if (x == NULL || vy == NULL || k <= 0 || (k % 256) != 0 || !kvq_valid_bits(bits)) {
         return;
     }
+    const size_t bs = kvq_block_size(bits);
+    uint8_t* y = (uint8_t*)vy;
+
+    if (bits == 8) {
+        for (int64_t b = 0; b < k / 256; ++b, x += 256, y += bs) {
+            float amax = 0.0f;
+            for (int i = 0; i < 256; ++i) {
+                float a = fabsf(x[i]);
+                if (a > amax) amax = a;
+            }
+            const float d = amax / 127.0f;
+            const float id = d > 0.0f ? 1.0f / d : 0.0f;
+            memcpy(y, &d, 4);
+            int8_t* qs = (int8_t*)(y + 4);
+            for (int i = 0; i < 256; ++i) {
+                int v = (int)roundf(x[i] * id);
+                if (v > 127) v = 127;
+                if (v < -127) v = -127;
+                qs[i] = (int8_t)v;
+            }
+        }
+        return;
+    }
+
     const int nl = 1 << (bits - 1);
     const int8_t* lv = kvq_levels(bits);
-    const size_t bs = kvq_block_size(bits);
     float thr[32];
     for (int t = 0; t + 1 < nl; ++t) {
         thr[t] = 0.5f * (float)(lv[t] + lv[t + 1]);
     }
-    uint8_t* y = (uint8_t*)vy;
     for (int64_t b = 0; b < k / 256; ++b, x += 256, y += bs) {
         float ss = 0.0f;
         for (int i = 0; i < 256; ++i) {
@@ -68,7 +94,7 @@ void kvq_quantize_row_scalar(const float* x, void* vy, int64_t k, int bits) {
 int kvq_vec_dot_scalar(const void* vx, const float* y, int64_t k, int bits, float* result) {
     if (vx == NULL || y == NULL || result == NULL) return 1;
     if (k <= 0 || (k % 256) != 0) return 2;
-    if (bits < 4 || bits > 6) return 3;
+    if (!kvq_valid_bits(bits)) return 3;
 
     const size_t bs = kvq_block_size(bits);
     const uint8_t* ptr = (const uint8_t*)vx;
@@ -78,10 +104,16 @@ int kvq_vec_dot_scalar(const void* vx, const float* y, int64_t k, int bits, floa
     for (int64_t b = 0; b < k / 256; ++b, ptr += bs, y += 256) {
         float d;
         memcpy(&d, ptr, 4);
-        kvq_unpack_scalar(ptr + 4, bits, levels);
+        const int8_t* lv;
+        if (bits == 8) {
+            lv = (const int8_t*)(ptr + 4);
+        } else {
+            kvq_unpack_scalar(ptr + 4, bits, levels);
+            lv = levels;
+        }
         float acc = 0.0f;
         for (int i = 0; i < 256; ++i) {
-            acc += (float)levels[i] * y[i];
+            acc += (float)lv[i] * y[i];
         }
         total += acc * d;
     }
@@ -89,22 +121,86 @@ int kvq_vec_dot_scalar(const void* vx, const float* y, int64_t k, int bits, floa
     return 0;
 }
 
+int kvq_dequant_add_scaled_scalar(const void* vx, float weight, float* out, int64_t k, int bits) {
+    if (vx == NULL || out == NULL) return 1;
+    if (k <= 0 || (k % 256) != 0) return 2;
+    if (!kvq_valid_bits(bits)) return 3;
+
+    const size_t bs = kvq_block_size(bits);
+    const uint8_t* ptr = (const uint8_t*)vx;
+    int8_t levels[256];
+
+    for (int64_t b = 0; b < k / 256; ++b, ptr += bs, out += 256) {
+        float d;
+        memcpy(&d, ptr, 4);
+        const float scale = d * weight;
+        const int8_t* lv;
+        if (bits == 8) {
+            lv = (const int8_t*)(ptr + 4);
+        } else {
+            kvq_unpack_scalar(ptr + 4, bits, levels);
+            lv = levels;
+        }
+        for (int i = 0; i < 256; ++i) {
+            out[i] += (float)lv[i] * scale;
+        }
+    }
+    return 0;
+}
+
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 
 void kvq_quantize_row_avx2(const float* x, void* vy, int64_t k, int bits) {
-    if (x == NULL || vy == NULL || k <= 0 || (k % 256) != 0 || bits < 4 || bits > 6) {
+    if (x == NULL || vy == NULL || k <= 0 || (k % 256) != 0 || !kvq_valid_bits(bits)) {
         return;
     }
+    const size_t bs = kvq_block_size(bits);
+    const __m256 absm = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
+    uint8_t* y = (uint8_t*)vy;
+
+    if (bits == 8) {
+        const __m256i lanes = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+        const __m256 cmin = _mm256_set1_ps(-127.0f);
+        const __m256 cmax = _mm256_set1_ps(127.0f);
+        for (int64_t b = 0; b < k / 256; ++b, x += 256, y += bs) {
+            __m256 am = _mm256_setzero_ps();
+            for (int i = 0; i < 256; i += 8) {
+                __m256 xv = _mm256_loadu_ps(x + i);
+                am = _mm256_max_ps(am, _mm256_and_ps(xv, absm));
+            }
+            __m128 m4 = _mm_max_ps(_mm256_castps256_ps128(am), _mm256_extractf128_ps(am, 1));
+            m4 = _mm_max_ps(m4, _mm_movehl_ps(m4, m4));
+            m4 = _mm_max_ss(m4, _mm_shuffle_ps(m4, m4, 1));
+            const float amax = _mm_cvtss_f32(m4);
+            const float d = amax / 127.0f;
+            const float id = d > 0.0f ? 1.0f / d : 0.0f;
+            const __m256 idv = _mm256_set1_ps(id);
+            memcpy(y, &d, 4);
+            int8_t* qs = (int8_t*)(y + 4);
+            for (int i = 0; i < 256; i += 32) {
+                __m256i qi[4];
+                for (int h = 0; h < 4; ++h) {
+                    __m256 v = _mm256_mul_ps(_mm256_loadu_ps(x + i + 8 * h), idv);
+                    v = _mm256_max_ps(cmin, _mm256_min_ps(cmax, v));
+                    __m256 r = _mm256_round_ps(v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+                    qi[h] = _mm256_cvtps_epi32(r);
+                }
+                __m256i p16a = _mm256_packs_epi32(qi[0], qi[1]);
+                __m256i p16b = _mm256_packs_epi32(qi[2], qi[3]);
+                __m256i p8 = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(p16a, p16b), lanes);
+                _mm256_storeu_si256((__m256i*)(qs + i), p8);
+            }
+        }
+        return;
+    }
+
     const int nl = 1 << (bits - 1);
     const int8_t* lv = kvq_levels(bits);
-    const size_t bs = kvq_block_size(bits);
     float thr[32];
     for (int t = 0; t + 1 < nl; ++t) {
         thr[t] = 0.5f * (float)(lv[t] + lv[t + 1]);
     }
-    const __m256 absm = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
-    uint8_t* y = (uint8_t*)vy;
 
     for (int64_t b = 0; b < k / 256; ++b, x += 256, y += bs) {
         /* AVX2 sum of squares */
@@ -160,11 +256,37 @@ void kvq_quantize_row_avx2(const float* x, void* vy, int64_t k, int bits) {
 int kvq_vec_dot_avx2(const void* vx, const float* y, int64_t k, int bits, float* result) {
     if (vx == NULL || y == NULL || result == NULL) return 1;
     if (k <= 0 || (k % 256) != 0) return 2;
-    if (bits < 4 || bits > 6) return 3;
+    if (!kvq_valid_bits(bits)) return 3;
 
     const size_t bs = kvq_block_size(bits);
     const uint8_t* ptr = (const uint8_t*)vx;
     float total = 0.0f;
+
+    if (bits == 8) {
+        /* KV8 direct AVX2 path: 256 int8 values + f32 scale */
+        for (int64_t b = 0; b < k / 256; ++b, ptr += bs, y += 256) {
+            float d;
+            memcpy(&d, ptr, 4);
+            const int8_t* qs = (const int8_t*)(ptr + 4);
+            __m256 acc_v = _mm256_setzero_ps();
+            for (int i = 0; i < 256; i += 8) {
+                __m128i lv8_i8 = _mm_loadl_epi64((const __m128i*)(qs + i));
+                __m256i lv8_i32 = _mm256_cvtepi8_epi32(lv8_i8);
+                __m256 lv8_f = _mm256_cvtepi32_ps(lv8_i32);
+                __m256 yv = _mm256_loadu_ps(y + i);
+                acc_v = _mm256_fmadd_ps(lv8_f, yv, acc_v);
+            }
+            __m128 lo_a = _mm256_castps256_ps128(acc_v);
+            __m128 hi_a = _mm256_extractf128_ps(acc_v, 1);
+            __m128 s4 = _mm_add_ps(lo_a, hi_a);
+            s4 = _mm_add_ps(s4, _mm_movehl_ps(s4, s4));
+            s4 = _mm_add_ss(s4, _mm_shuffle_ps(s4, s4, 1));
+            float acc = _mm_cvtss_f32(s4);
+            total += acc * d;
+        }
+        *result = total;
+        return 0;
+    }
 
     if (bits == 4) {
         /* KV4 fast path: 16-entry LUT for sign + level */
@@ -238,6 +360,36 @@ int kvq_vec_dot_avx2(const void* vx, const float* y, int64_t k, int bits, float*
     return 0;
 }
 
+int kvq_dequant_add_scaled_avx2(const void* vx, float weight, float* out, int64_t k, int bits) {
+    if (vx == NULL || out == NULL) return 1;
+    if (k <= 0 || (k % 256) != 0) return 2;
+    if (!kvq_valid_bits(bits)) return 3;
+
+    const size_t bs = kvq_block_size(bits);
+    const uint8_t* ptr = (const uint8_t*)vx;
+    int8_t levels[256];
+
+    for (int64_t b = 0; b < k / 256; ++b, ptr += bs, out += 256) {
+        float d;
+        memcpy(&d, ptr, 4);
+        const __m256 sv = _mm256_set1_ps(d * weight);
+        const int8_t* lv;
+        if (bits == 8) {
+            lv = (const int8_t*)(ptr + 4);
+        } else {
+            kvq_unpack_scalar(ptr + 4, bits, levels);
+            lv = levels;
+        }
+        for (int i = 0; i < 256; i += 8) {
+            __m128i lv8_i8 = _mm_loadl_epi64((const __m128i*)(lv + i));
+            __m256 lv8_f = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(lv8_i8));
+            __m256 ov = _mm256_loadu_ps(out + i);
+            _mm256_storeu_ps(out + i, _mm256_fmadd_ps(lv8_f, sv, ov));
+        }
+    }
+    return 0;
+}
+
 #else
 
 void kvq_quantize_row_avx2(const float* x, void* vy, int64_t k, int bits) {
@@ -246,6 +398,10 @@ void kvq_quantize_row_avx2(const float* x, void* vy, int64_t k, int bits) {
 
 int kvq_vec_dot_avx2(const void* vx, const float* y, int64_t k, int bits, float* result) {
     return kvq_vec_dot_scalar(vx, y, k, bits, result);
+}
+
+int kvq_dequant_add_scaled_avx2(const void* vx, float weight, float* out, int64_t k, int bits) {
+    return kvq_dequant_add_scaled_scalar(vx, weight, out, k, bits);
 }
 
 #endif
