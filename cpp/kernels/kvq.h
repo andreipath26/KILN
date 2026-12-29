@@ -54,17 +54,23 @@ static inline int32_t kvq_unpack_scalar(const uint8_t* qs, int bits, int8_t* out
     return s;
 }
 
-/* Quantize k floats (multiple of 256) into KV row vy (bits = 4, 5, 6) using scalar path. */
+/* Quantize k floats (multiple of 256) into KV row vy (bits = 4, 5, 6, 8) using scalar path. */
 void kvq_quantize_row_scalar(const float* x, void* vy, int64_t k, int bits);
 
 /* Dot product of quantized KV row vx (gain + codes) with float vector y using scalar path. */
 int kvq_vec_dot_scalar(const void* vx, const float* y, int64_t k, int bits, float* result);
 
-/* Quantize k floats into KV row vy (bits = 4, 5, 6) using AVX2. */
+/* Accumulate weight * dequant(vx) into float out[k] using scalar path (for fused attention V). */
+int kvq_dequant_add_scaled_scalar(const void* vx, float weight, float* out, int64_t k, int bits);
+
+/* Quantize k floats into KV row vy (bits = 4, 5, 6, 8) using AVX2. */
 void kvq_quantize_row_avx2(const float* x, void* vy, int64_t k, int bits);
 
 /* Dot product of quantized KV row vx with float vector y using AVX2. */
 int kvq_vec_dot_avx2(const void* vx, const float* y, int64_t k, int bits, float* result);
+
+/* Accumulate weight * dequant(vx) into float out[k] using AVX2 (for fused attention V). */
+int kvq_dequant_add_scaled_avx2(const void* vx, float weight, float* out, int64_t k, int bits);
 
 #ifdef __cplusplus
 }

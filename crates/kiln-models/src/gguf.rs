@@ -377,11 +377,20 @@ pub enum GgufType {
     /// OpenSet-LLM / Bonsai-2-27B packed ternary format (128 weights, 28 bytes).
     /// Explicitly separated from GGML_TYPE_TQ1_0 (34) using a non-colliding ID.
     Ptq1_0,
+    /// OpenSet-LLM / KILN quantized KV cache formats (OS-06):
+    /// 256-value blocks with f32 scale (132 / 164 / 196 bytes).
+    Kv4,
+    Kv5,
+    Kv6,
     Unknown(u32),
 }
 
 /// Non-colliding GGUF type ID for PTQ1_0 (outside GGML_TYPE_COUNT = 43).
 pub const GGUF_TYPE_PTQ1_0: u32 = 134;
+/// Non-colliding GGUF type IDs for KV4/KV5/KV6 (OS-06, outside GGML_TYPE_COUNT = 43).
+pub const GGUF_TYPE_KV4: u32 = 139;
+pub const GGUF_TYPE_KV5: u32 = 140;
+pub const GGUF_TYPE_KV6: u32 = 141;
 
 impl GgufType {
     pub fn from_u32(v: u32) -> Self {
@@ -402,6 +411,9 @@ impl GgufType {
             15 => GgufType::Q8_K,
             34 => GgufType::Tq1_0,
             GGUF_TYPE_PTQ1_0 => GgufType::Ptq1_0,
+            GGUF_TYPE_KV4 => GgufType::Kv4,
+            GGUF_TYPE_KV5 => GgufType::Kv5,
+            GGUF_TYPE_KV6 => GgufType::Kv6,
             other => GgufType::Unknown(other),
         }
     }
@@ -421,6 +433,7 @@ impl GgufType {
             GgufType::Q2_K | GgufType::Q3_K => Some(256),
             GgufType::Q4_K | GgufType::Q5_K => Some(256),
             GgufType::Q6_K | GgufType::Q8_K | GgufType::Tq1_0 => Some(256),
+            GgufType::Kv4 | GgufType::Kv5 | GgufType::Kv6 => Some(256),
             GgufType::Ptq1_0 => Some(128),
             _ => None,
         }
@@ -443,6 +456,9 @@ impl GgufType {
             GgufType::Q8_K => Some(292),  // 256 weights at 8.0 bits
             GgufType::Tq1_0 => Some(54),  // GGML TQ1_0: 48 qs + 4 qh + fp16 scale
             GgufType::Ptq1_0 => Some(28), // PTQ1_0: 24 qs + 2 qh + fp16 scale
+            GgufType::Kv4 => Some(132),   // KV4: f32 scale + 128 bytes
+            GgufType::Kv5 => Some(164),   // KV5: f32 scale + 160 bytes
+            GgufType::Kv6 => Some(196),   // KV6: f32 scale + 192 bytes
             _ => None,
         }
     }
@@ -454,6 +470,7 @@ impl GgufType {
             GgufType::F32 => Some(4),
             GgufType::F16 => Some(2),
             GgufType::Tq1_0 | GgufType::Ptq1_0 => None,
+            GgufType::Kv4 | GgufType::Kv5 | GgufType::Kv6 => None,
             GgufType::Q4_0 | GgufType::Q4_1 => None,
             GgufType::Q5_0 | GgufType::Q5_1 => None,
             GgufType::Q8_0 | GgufType::Q8_1 => None,
@@ -897,6 +914,20 @@ mod tests {
         assert_eq!(GgufType::Ptq1_0.block_bytes(), Some(28));
         assert_eq!(GgufType::Tq1_0.block_size(), Some(256));
         assert_eq!(GgufType::Tq1_0.block_bytes(), Some(54));
+    }
+
+    #[test]
+    fn kv4_kv5_kv6_ids_139_141_are_non_colliding() {
+        for &(id, expected, bytes) in &[
+            (GGUF_TYPE_KV4, GgufType::Kv4, 132u64),
+            (GGUF_TYPE_KV5, GgufType::Kv5, 164u64),
+            (GGUF_TYPE_KV6, GgufType::Kv6, 196u64),
+        ] {
+            assert!(!GgufType::is_standard_ggml_id(id));
+            assert_eq!(GgufType::from_u32(id), expected);
+            assert_eq!(expected.block_size(), Some(256));
+            assert_eq!(expected.block_bytes(), Some(bytes));
+        }
     }
 
     #[test]
