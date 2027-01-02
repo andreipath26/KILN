@@ -1151,9 +1151,87 @@ Acceptance protocol for every relevant candidate:
 - Read current repository documentation, benchmark report, native shim, latest kernel files and PR metadata via GitHub. Root AGENTS.md was not present through the connector; followed master roadmap engineering rules. Local clone in preceding assessment failed certificate validation; no external benchmark reproduction or runtime tests performed.
 - Updated README and low-memory research index to reference this authoritative section. Documentation-only; no runtime changes, no new benchmark results, no phase closures, no change to VM-first acceptance or deferred Dell goals.
 
+## Additional research — 2027-01-02
+
+6. Recurrent and hybrid architectures
+
+Instead of maintaining a growing record of every earlier token, recurrent layers maintain a compact, continually updated state.
+
+Recent research includes:
+
+• Switching Linear Attention: selects among multiple recurrent representations depending on the input. • Triadic Linear Attention: improves recall through a richer three-dimensional recurrent state. • Bilateral Log-Linear Attention: uses memory that grows logarithmically with context length instead of linearly. • Liquid LFM3: combines short convolutions, local attention and global attention. Its 1.7B text model fits in approximately 1 GB at 4-bit precision.
+
+These alternatives significantly change how long-context inference works, though exact recall remains a challenge for purely recurrent models.
+
+Papers: Switching · Triadic · Bilateral · Liquid AI
+
+7. Diffusion-based language inference
+
+Instead of generating one token at a time, diffusion models refine multiple tokens simultaneously.
+
+Recent developments:
+
+• Metacognitive decoding reduced inference FLOPs by 20.6% on average against its strongest efficiency baseline. • CAPDEC improves coherence during parallel generation without requiring additional forward passes.
+
+Promising, but parallel generation is generally more attractive on powerful accelerators. CPU energy savings have not been established by these papers.
+
+Metacognitive decoding | CAPDEC
+
+8. Latent reasoning
+
+Latent-R1, published December 19, trains models to reason using compact internal codes rather than expressing every intermediate step in ordinary words.
+
+In one 4B model experiment, average response time dropped from 18 to 10 seconds. However, accuracy also fell from 89.6% to 74.4%.
+
+Interesting research, but I wouldn't adopt that particular configuration for KILN given our requirement to preserve model capabilities.
+
+Paper
+
+9. Spiking and event-driven neural networks
+
+These architectures activate neurons only when an event needs processing.
+
+SymbolicLight V2 demonstrated a 194M-parameter model running at 65.4 tokens/sec and 9.8 W on a four-core ARM system, equivalent to approximately 0.15 joules per token. Its quality was below its dense comparison model, so this is not yet a substitute for capable general-purpose LLMs.
+
+Papers: SymbolicLight V2 | Billion-parameter spiking models
+
+What I would prioritize for KILN
+
+Approach
+Priority
+RegLUT and CPU table-lookup arithmetic
+Very high
+Non-neural drafting with exact verification
+Very high
+Dory-style shared-weight reasoning
+High
+Recurrent and hybrid model support
+High
+Native MatMul-free models
+Research priority
+Zero-decode decision processing
+High for AIR
+Diffusion inference
+Experimental
+Spiking networks
+Longer-term research
+
+The most promising direction, in my opinion, is combining cheap memory-based prediction, efficient ternary arithmetic and recurrent architectures with selective, verified neural computation.
+
+We should measure not only tokens per second, but joules per token, joules per successfully completed task, peak RAM and answer quality. A model that thinks less but makes more mistakes isn't necessarily more efficient.
+
+None of these new results establishes that a 30B model can already run at our desired speed and quality on the Dell, but several give us concrete, testable new directions.
+
 
 ### 2027-01-02 — KW-02 Batch 1 selective upstream integration started
 
 - Exact source diff of pinned fork `92c91baba439619a37e89a9f93575c89909a2e6b` against llama.cpp v1.3.0 `f1abd29bce8675f9c57a8d970e8a520b37f87b2a`; audit [docs/kw02-upstream-integration.md](docs/kw02-upstream-integration.md). Found changed context and serialization formats, absent KILN CPU streaming and CLAD seams, and conflicting PTQ1_0 format IDs (KILN 134, upstream 143). Do not blindly switch pins or alias those formats.
 - Selected compatible native GGUF correctness subset: bounded 1 MiB copy buffer, custom-alignment preservation, fail-closed short reads and split index/count/duplicate validation. Candidate fork commit `c55b617dc0ffe64ae6fa692ca8916361085a14c8`, source identical to local compiled change. Six native split/merge tests passed, including generated multi-chunk fixtures and malformed inputs; 96 other Python tests passed, native tests skipped during Python-only discovery and executed explicitly. Added native fixture check before existing real-model split qualification CI.
 - Batch 1 remains **OPEN**: physical-target cache and inference comparisons, prompt cache/state compatibility, remaining upstream candidates and complete native/Rust/real-model/diffusion/packaging verification pending. No new inference throughput measurement or phase closure. The device-targeted upstream MoE tier must not be copied wholesale into the CPU-only path; select improvements through existing Phase 5 evidence order. No progression to Batch 2 declared.
+
+### 2027-01-02 — KW-02 CPU selective integration and matched evidence
+
+- Native candidate `1eff811bd9b241b96cf4f489900cfa53aa3c9c0d` preserves the KILN fork and selectively ports the Q2_0 AVX2 integer dot product and greedy candidate-ID correctness fix. The unmodified upstream floating-point reduction failed real Q2_0 token parity; the corrected reduction matches scalar order and prevents FMA contraction. Native differential tests and real-model parity are documented in [KW-02 audit](docs/kw02-upstream-integration.md).
+- Added opt-in `kiln stream --cache-fit` with verified single/split model byte accounting, current RAM/cgroup headroom, fixed/reserve/page-cache budget and 512 MiB cap; existing explicit/default cache behavior stays intact. The small real MoE fixture fitted 1 MiB and matched fixed 64 MiB generation and graph-read counters. Zero-cache control read every operand from the source; no physical SSD throughput conclusion.
+- Isolated long-prefix KV logit divergence to the flash-attention path on the Q4 dense fixture. Explicit append-only CLI reuse and the KV A/B benchmark use non-flash attention; other inference paths retain existing settings. No claim of universal exact parity or Dell performance.
+- Batch 1 **OPEN** until candidate CI/release and remaining hardware/model qualification evidence is available. See the audit for matched baseline results and disposition of remaining upstream features. No new phase closure or default adoption of device/cache/state/quant formats.

@@ -311,7 +311,8 @@ fn read_ram_gb() -> Option<u32> {
     effective_ram_gb(&text, effective_memory_limit())
 }
 
-fn read_available_ram_mb() -> Option<u64> {
+/// Current host/cgroup memory headroom in MiB, not total installed RAM.
+pub fn read_available_ram_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = fs::read_to_string("/proc/meminfo").ok()?;

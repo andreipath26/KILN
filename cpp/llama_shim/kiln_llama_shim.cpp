@@ -46,8 +46,9 @@ kiln_llama_t kiln_llama_load(const char* model_path, const struct kiln_llama_par
     }
 
     struct llama_context_params cparams = llama_context_default_params();
-    if (llama_model_is_diffusion(model)) {
-        // CLAD requires materialized attention probabilities rather than a fused kernel.
+    if (llama_model_is_diffusion(model) || (params && params->append_only_kv)) {
+        // CLAD needs materialized attention. Append-only KV reuse also needs
+        // a stable attention path across different prompt batch boundaries.
         cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     }
     if (params) {
