@@ -805,6 +805,7 @@ jobs:
             -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_SERVER=OFF
           cmake --build vendor/llama.cpp/build --target llama-gguf-split --parallel 2
           test -x vendor/llama.cpp/build/bin/llama-gguf-split
+          python3 scripts/test_native_gguf_split.py vendor/llama.cpp/build/bin/llama-gguf-split
           target/debug/kiln plan "$ORIGINAL" --json > "$RUNNER_TEMP/original-plan.json"
           MAX_TENSORS="$(python3 - "$RUNNER_TEMP/original-plan.json" <<'PY'
           import json,sys
