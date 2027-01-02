@@ -1150,3 +1150,74 @@ Acceptance protocol for every relevant candidate:
 - User explicitly requested every item from the January 2 assessment be added to the roadmap. Added Section 16 with all seven publications/repositories, source links, measured claims and caveats, relevance priorities, KILN implementation boundaries and dated baseline, positive and negative QW4 experiments, complete KW-01–KW-10 work packages and dependencies, architecture proposal, illustrative byte budget, cold/warm qualification and cross-phase acceptance.
 - Read current repository documentation, benchmark report, native shim, latest kernel files and PR metadata via GitHub. Root AGENTS.md was not present through the connector; followed master roadmap engineering rules. Local clone in preceding assessment failed certificate validation; no external benchmark reproduction or runtime tests performed.
 - Updated README and low-memory research index to reference this authoritative section. Documentation-only; no runtime changes, no new benchmark results, no phase closures, no change to VM-first acceptance or deferred Dell goals.
+
+## Additional research — 2027-01-02
+
+6. Recurrent and hybrid architectures
+
+Instead of maintaining a growing record of every earlier token, recurrent layers maintain a compact, continually updated state.
+
+Recent research includes:
+
+• Switching Linear Attention: selects among multiple recurrent representations depending on the input. • Triadic Linear Attention: improves recall through a richer three-dimensional recurrent state. • Bilateral Log-Linear Attention: uses memory that grows logarithmically with context length instead of linearly. • Liquid LFM3: combines short convolutions, local attention and global attention. Its 1.7B text model fits in approximately 1 GB at 4-bit precision.
+
+These alternatives significantly change how long-context inference works, though exact recall remains a challenge for purely recurrent models.
+
+Papers: Switching · Triadic · Bilateral · Liquid AI
+
+7. Diffusion-based language inference
+
+Instead of generating one token at a time, diffusion models refine multiple tokens simultaneously.
+
+Recent developments:
+
+• Metacognitive decoding reduced inference FLOPs by 20.6% on average against its strongest efficiency baseline. • CAPDEC improves coherence during parallel generation without requiring additional forward passes.
+
+Promising, but parallel generation is generally more attractive on powerful accelerators. CPU energy savings have not been established by these papers.
+
+Metacognitive decoding | CAPDEC
+
+8. Latent reasoning
+
+Latent-R1, published December 19, trains models to reason using compact internal codes rather than expressing every intermediate step in ordinary words.
+
+In one 4B model experiment, average response time dropped from 18 to 10 seconds. However, accuracy also fell from 89.6% to 74.4%.
+
+Interesting research, but I wouldn't adopt that particular configuration for KILN given our requirement to preserve model capabilities.
+
+Paper
+
+9. Spiking and event-driven neural networks
+
+These architectures activate neurons only when an event needs processing.
+
+SymbolicLight V2 demonstrated a 194M-parameter model running at 65.4 tokens/sec and 9.8 W on a four-core ARM system, equivalent to approximately 0.15 joules per token. Its quality was below its dense comparison model, so this is not yet a substitute for capable general-purpose LLMs.
+
+Papers: SymbolicLight V2 | Billion-parameter spiking models
+
+What I would prioritize for KILN
+
+Approach
+Priority
+RegLUT and CPU table-lookup arithmetic
+Very high
+Non-neural drafting with exact verification
+Very high
+Dory-style shared-weight reasoning
+High
+Recurrent and hybrid model support
+High
+Native MatMul-free models
+Research priority
+Zero-decode decision processing
+High for AIR
+Diffusion inference
+Experimental
+Spiking networks
+Longer-term research
+
+The most promising direction, in my opinion, is combining cheap memory-based prediction, efficient ternary arithmetic and recurrent architectures with selective, verified neural computation.
+
+We should measure not only tokens per second, but joules per token, joules per successfully completed task, peak RAM and answer quality. A model that thinks less but makes more mistakes isn't necessarily more efficient.
+
+None of these new results establishes that a 30B model can already run at our desired speed and quality on the Dell, but several give us concrete, testable new directions.
