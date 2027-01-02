@@ -1,7 +1,7 @@
 # KILN MASTER ROADMAP AND RULES SET
 
 **Version:** 11.0 — VM-first qualification; desktop release smoke configured; VM acceptance and release qualification pending
-**Last updated:** 2026-11-30
+**Last updated:** 2027-01-02
 **Status:** Active master roadmap  
 **Repository:** https://github.com/andreipath26/KILN  
 **Runtime fork:** https://github.com/andreipath26/kiln-llama
@@ -990,3 +990,163 @@ Research candidates only, not implemented features or mandatory dependencies. Au
 - Independent local verification against the current PR #139/#143 branch files: Python compilation passed and 23 unit tests passed (16 tuner + 7 trace-replay). Rust CI remains pending for the resource-profile and speculative-metric changes.
 - Existing Qwen4 lazy PLE row access is retained in KILN's llama.cpp fork; Qwen4 model activation with real weights remains unverified. No Dell Latitude result is claimed.
 - KV compression/offload, cross-layer expert prefetch in the live runtime, persistent native state snapshots and Qwen4 MTP activation remain follow-up work. They require model-specific or exact state/quality/performance validation before runtime defaults can change.
+
+
+## 16. Frontier low-memory inference research and engineering programme — 2027-01-02
+
+**Status: APPROVED FOR ROADMAP INCLUSION; all new implementation and reproduction gates OPEN.** This is a research-to-engineering programme supplementing Sections 1–15, OpenSet-LLM OS-01–OS-12 and the existing Phase 3.5/4/4.5/5/7 gates. It does not replace KILN's architecture, erase earlier research, relax acceptance thresholds, or authorize an unqualified model/backend. Work follows the existing phase ordering, dependency gates, KILN-E34/E35 and E36–E51 rules. The scores below are qualitative relevance assessments for KILN, not measured speed or quality.
+
+### 16.1 Baseline and priority matrix
+
+Source audit: KILN main at [4e18bdf55d464b199fc19188bd7fc6b4ad195b2c](https://github.com/andreipath26/KILN/commit/4e18bdf55d464b199fc19188bd7fc6b4ad195b2c), 2026-12-29. [PR #145](https://github.com/andreipath26/KILN/pull/145) adds PTQ1_0 distinct from TQ1_0 and AVX2 multi-row kernel; [PR #146](https://github.com/andreipath26/KILN/pull/146) adds KV8 AVX2, GGUF IDs 139–141 and reusable graph-local KvqAttentionWorkspace exported by kiln-runtime. These are components, not proof of native graph execution or whole-model speed/quality. Inspect the exact pinned submodule revision before implementation.
+
+| Existing capability | Reconciled boundary |
+|---|---|
+| NVMe expert streaming and native graph-selected expert execution | Experimental; compatible single/multi-shard GGUF, performance unqualified |
+| io_uring / bounded asynchronous I/O | Implemented components; verify actual consumption and physical read overlap |
+| Byte-bounded LRU/LFU expert cache | Implemented; live native slab cache, Rust cache and OS page cache are distinct |
+| Prediction/prefetch | Partial; routed-demand bridge present; predictive cross-layer integration not qualified |
+| Hardware-aware configuration | Partial; cgroup-aware fitting and sweep tools exist |
+| TQ1_0 / PTQ1_0 AVX2 and multi-row kernels | Components implemented; no blanket model quality or throughput guarantee |
+| Low-bit KV | KVQ/KV8 components; complete native graph, long-context and model-specific qualification pending |
+| Dynamic expert precision | Not demonstrated |
+| Speculative decoding | Existing exact-greedy n-gram/target verification path; hybrid recurrent rollback needs verification |
+| Conversation prefix reuse | Implemented for selected paths; benchmark result not universal |
+| Persistent inference-state recovery | Native get/set hooks exist; authenticated/validated persistent session lifecycle partial |
+| Qwen4 PLE lazy rows | Present in fork; activation and quality on real compatible weights unverified |
+| Adaptive output-head caching | Not demonstrated |
+
+Recorded VM evidence ([BENCHMARKS.md](BENCHMARKS.md)): Qwen3-30B-A3B-Q4_K_M file 18.56 GB / 17.28 GiB, 3.68 GiB peak process RSS, no observed swap use, 2,272 reported prefetch-bridge hits, 9.31 MB bridge-streamed bytes, 984,884 major page faults, 408.20 s prefill for 5 prompt tokens, 0.02 tok/s decode for 2 generated tokens; **FAIL** vs 3 tok/s target. This demonstrates oversized-model execution, not practical speed or actual physical expert-byte savings; bridge counters must not be interpreted as physical storage traffic or a validated hit ratio. Dense VM baseline: 12.32 tok/s short / 10.57 tok/s long; raw llama.cpp matched-context parity 101.34% / 100.54%; existing n-gram benchmark 13.95 tok/s (+14.4%), prefix reuse 386.44 ms vs 662.86 ms (1.72x) under the recorded workload. No new test was run in the January 2 review.
+
+| Research | Relevance /10 | Priority | Decision |
+|---|---:|---|---|
+| QW4 | 10 | P0 | Reference CPU engine; selectively adapt exact optimizations |
+| llama.cpp v1.3.0 | 10 | P0 | Audit and selectively integrate upstream; preserve native fork |
+| MatMoE | 9.5 | P0 | Dynamic expert precision research and integration |
+| BaseQuant | 9 | P0 | Model compatibility and tensor-sensitive calibration |
+| SealKV | 8.5 | P1 | CPU-specific block KV compression research |
+| SLMCoach | 8 | P1 | Experimental contextual output-head caching |
+| GGUFlash | 7 | P1 | Adapt verification and state semantics, not CUDA speed claims |
+
+### 16.2 QW4 — CPU-first reference engine (P0; KW-01)
+
+Sources: [repository](https://github.com/Eric-Lautanen/qw4), [experiment log](https://github.com/Eric-Lautanen/qw4/blob/main/docs/experiments.md), [roofline](https://github.com/Eric-Lautanen/qw4/blob/main/docs/perf-roofline.md), [architecture](https://github.com/Eric-Lautanen/qw4/blob/main/docs/qwen4exp-arch.md). Apache-2.0 repository; audit source, exact revision, model and dependency licenses before code reuse. C11, handcrafted AVX2/FMA, AVX-512 and NEON assembly, scalar/SSE2 fallback. Qwen4-35B-A3B is a specific hybrid architecture (40 layers: 30 Gated DeltaNet, 10 sparse attention; 256 experts, top-8; hyper-connections and PLE); model naming is not proof of on-disk parameter count. It uses a 35.78 GB (33.3 GiB) repacked .qw4 container, not the same checkpoint representation as KILN's Qwen3-30B GGUF pilot. On Ryzen 7 8840HS, 15.6 GB RAM, Windows 11 / AVX-512: reported 8.2 tok/s at ~1.8K context once cache settles, 1–2 tok/s on real tasks at ctx 512 after eviction, prefill 512 tokens in 46.9 s (10.9 tok/s); 582-token TTFT 56–65 s, 2022 tokens ~4.3 min, 4086 tokens ~8.8–11.5 min in the documented tests. Six or more repetitions may be needed to reach warm plateau; neither warm burst nor repeated same-prompt performance implies cold or diverse-task throughput. The Dell has older 4C/8T AVX2/FMA/F16C CPU, no AVX-512 or VNNI; POSIX prefetch path and ARM tier are not qualified by Windows results.
+
+- [ ] KW-01a: profile per-token/per-phase data movement, matrix compute, routing, gate/up/down, fused activations, hyper-connection mixing, PLE, GDN/recurrent state, attention, output head, synchronization and page faults; build a storage/RAM/compute roofline on each host.
+- [ ] KW-01b: compare contiguous blocked row assignment vs existing partitioning; maintain per-thread contiguous runs and measured ISA selection (AVX2/FMA, scalar oracle; other ISAs separately qualified). External warm result 5.5 -> 7.7 tok/s (+40%); 186.0 -> 123.4 ms/token in another paired test, MoE 81.5 -> 45 ms; avoid transplanting gains or blindly using physical x1.5 threads (compare 2/4/6/8 on Dell if available).
+- [ ] KW-01c: fuse gate/up projection dispatch, SiLU epilogue and appropriate vector sigmoid/AXPY operations; compare exact/tolerance-appropriate kernels and end-to-end effects. External gate/up phase ~51 -> 44 ms/token; fused SiLU additional small improvement. Prefer existing GGML kernels when competitive; optimize only measured gaps.
+- [ ] KW-01d: route prefill chunks before expert-major computation, deduplicate expert union and reuse projection rows across tokens; investigate batch sizes 32/64/96/128; skip unnecessary output logits except at required positions while preserving valid verification/evaluation rows. External 512-token union prefetch 63.9 -> 50.5 s, ~96.9 MiB/token and ~82.5 distinct experts/layer/chunk at batch 64. Windows prefetch result is not a Linux result; evaluate bounded Linux madvise, pread/direct I/O/io_uring and true overlap against lazy mmap. Do not fetch an oversized union without a memory/backpressure limit.
+- [ ] KW-01e: audit Qwen4 hybrid, hyper-connection and PLE support against reference logits; lazy PLE rows, quantization of frequent hyper-connection tensors (Q8 before considering Q4), selectively lower PLE/down/other insensitive tensor precision with independent quality gates. External hc-Q8 7.17 -> 8.72 tok/s on plateau; PLE/down Q4 reduced reported expert bytes from 760 to 600 MiB/token. Earlier NLL values in QW4 were void due to missing PLE gated term; corrected cited prose baseline 2.2273 is not a KILN baseline. Some Q4 reductions and dropping top-8 to top-6 incur coding quality losses; do not make approximate routing default. Preserve all exact selected experts.
+- [ ] KW-01f: hardware-specific kernel microbenchmarking with scalar correctness twins, numeric tolerance versus token parity distinction; reject unsupported instructions, preserve portable fallback. Profile memory bandwidth saturation and heat, not just core/thread count.
+- [ ] KW-01g: compare full state/prefix snapshots, exact token-prefix matching, divergence rejection, recurrent/hybrid state restore, reset/cross-session isolation and atomic integrity-bound persistence (see KW-08); external two-turn reused 12.1 s vs fresh 100.5 s, identical output in reported test.
+- [ ] KW-01h: implement cold/settling/warm/long/varied task qualification with fixed model, seed, prompt, context, memory pressure and physical bytes/token; discard warmups only under preregistered plateau rule, then record medians/spread; report cold independently. Use QW4 as a benchmark competitor, compare same model/quality/format where possible, disclose repacking differences. No mandatory .qw4 container, whole-engine replacement or unsupported architecture activation.
+
+Negative evidence to retain: private copied arenas were slower than mapped weights (2.93 vs 3.81 tok/s in one test), whole-head RAM pinning showed no benefit, forced iGPU on its shared-memory Radeon gave 0.18 vs 1.11 tok/s, and cold storage can already approach device limits; no assumption that direct reads, larger queues, more threads, AVX-512/VNNI or reordering will automatically help. In QW4, repacking can change outputs; the scalar oracle validates numerical tolerance, not universal bit identity. Treat negative findings as hypotheses to recheck on Linux and KILN, not universal prohibitions.
+
+### 16.3 llama.cpp v1.3.0 — narrow upstream integration (P0; KW-02)
+
+Sources: [PR #33248](https://github.com/ggml-org/llama.cpp/pull/33248) merged 2026-12-28; [release v1.3.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.3.0) 2026-12-31; release commit f1abd29. Storage-backed host tier, warmup, automatic cache fitting, in-graph lookup and CPU sharing, deduplication/device binding, shared/integrated-memory fitting, persistent disk prompt cache, shared prefix/preemption scheduling, sparse KV offload, BF16 activations, delta-KL/tensor-type quantization allocation, tokenizer and GGUF fixes, new BitNet support, ggml 1.4.0 CPU/accelerator kernels. Disk-backed host tier primarily serves device-cache uploads: CPU-executed expert layers can still read mmap weights, and GPU results do not prove CPU-only benefit. External 96 GB RTX PRO 6000 Blackwell example with memory cap 28 GiB: fitted host tier 23.8 t/s direct I/O vs no tier 21.9 page-cache/13.4 direct-I/O; identical text in reported comparison; this is not Dell evidence.
+
+- [ ] KW-02a: diff exact pinned kiln-llama against v1.3.0; map overlapping and incompatible changes, inspect license/notices and API/ABI, dependencies and build flags. Preserve native selected-expert stream maps (including split-GGUF identities), io_uring/cache/telemetry, lazy PLE, TQ/PTQ, CLAD diffusion and existing state/CLI/API semantics. Never blindly replace fork.
+- [ ] KW-02b: selectively port cache deduplication, host tier, admission/fitting, warmup, CPU sharing and memory budget semantics only where CPU tests show gain; evaluate device tier separately in Phase 7. Cooperate with OS page cache without duplicate full expert copies, and reserve fixed tensors, KV/scratch, OS and draft memory.
+- [ ] KW-02c: evaluate persistent disk prompt cache, shared prefix scheduling, sparse KV offload, BF16 and new GGML CPU kernels, tokenizer/GGUF correctness, delta-KL quantization allocation, top-k sampling, compatible BitNet variants and new architecture support. Preserve local-only, bounded/private state and typed unsupported results; no silent activation or cache-format mismatch.
+- [ ] KW-02d: run existing dense/MoE/diffusion/quantization/parity/packaging regressions and matched upstream vs KILN baselines; update native API/FFI, pin verified commit and preserve rollback path. Adopt only compatible improvements demonstrated to be correct and beneficial.
+
+### 16.4 MatMoE — adaptive expert precision (P0; KW-03)
+
+Source: [MatMoE, arXiv:2611.01704](https://arxiv.org/abs/2611.01704), 2026-11-01, accepted ICCAD 2026 as stated by authors. Matryoshka post-training quantization represents experts at multiple precisions with floor-plus-compensation, dynamically allocates bit-width from router importance and a latency budget. Authors report 1.3–3.7x on Raspberry Pi 5, 1.2–1.3x on RTX 4090/Jetson and 4.0–18.3% higher accuracy than the static mixed-precision comparator. Not a forecast for the Dell; results depend on representation, model, workload and baseline. Ordinary static Q4 GGUF cannot become equivalent nested precision by toggling a flag.
+
+- [ ] KW-03a: research format/license/calibration, tensor and expert sensitivity; design hierarchical multi-precision weights with bounded overhead and incremental precision (base representation + correction). Prefer source GGUF and keyed derived artifacts within one-source-model/one-API contract; version/provenance, invalidation and failure handling required before changing format policy.
+- [ ] KW-03b: implement scalar reference and AVX2-compatible multi-bit/ternary kernels (2/3/4-bit candidates, PTQ1_0/TQ1_0 distinct; preserve 8-bit or higher for sensitive tensors where warranted); use existing Phase 4 safeguards.
+- [ ] KW-03c: implement exact-router precision allocator using routing scores, byte residency, measured I/O/compute bandwidth, dynamic latency/RAM budget; high-score experts may use higher precision, others lower under calibrated policy. Never alter original routing silently. Precision selection is lossy even with identical expert set; disabled default until quality gate. Include stable static/exact fallback.
+- [ ] KW-03d: integrate representation and precision-aware cache admission/prefetch/upgrade with native graph, account for base + correction residency and physical bytes rather than nominal bits. Test resource variation, eviction, low-memory and unsupported layout cases.
+- [ ] KW-03e: compare fixed Q4, fixed ternary, static mixed precision and dynamic precision at matched quality/size, real workloads and baseline router; report NLL/perplexity/KL, coding/reasoning/factual tasks, WikiText-2 criterion, SSD bytes/token, latency/throughput and memory. Reject or retain as experimental if the defined quality or speed gate fails.
+
+### 16.5 BaseQuant — high-fidelity quantization at fixed memory (P0; KW-04)
+
+Sources: [BaseQuant, arXiv:2612.45785](https://arxiv.org/abs/2612.45785), 2026-12-29; [BaseQuant V1 collection](https://huggingface.co/collections/basecompute/basequant-v1); [Qwen4 checkpoint](https://huggingface.co/basecompute/Qwen4-35B-A3B-BaseQuant-V1). Tensor-specific format allocation, K/i-quants, importance matrix and GPTQ rounding, deployment-relevant calibration corpus; GGUF and .base releases. Authors report reduction in KL divergence versus their reference quantization at recommended Medium size: Gemma 4 E4B-it 81%, Bienenelfe-Mini 69%, Qwen4-35B-A3B 15%, Qwen3.8-27B 15%. Not percent increase in intelligence or a throughput claim. Other collection candidates include Gemma 4 26B-A4B, Qwen3.6-35B-A3B, Qwen3.8-Flash-Next and Muse Glimmer; compatibility/size/license not assumed.
+
+- [ ] KW-04a: inspect model card, exact files/tensor types, hashes/licenses, tokenizer and architecture compatibility; test available GGUF variants first without mandatory BaseRT/.base support. Fail closed on unsupported tensor/architecture or insufficient resources.
+- [ ] KW-04b: benchmark matched-file-size reference vs BaseQuant variants, quantify KL, reference perplexity/NLL, coding/reasoning and actual latency/RAM/SSD traffic. Separate model checkpoint quality from runtime exact parity.
+- [ ] KW-04c: build optional offline calibration pipeline with representative training/held-out prompts, importance matrix/GPTQ or equivalent reviewed rounding, per-tensor sensitivity and bit allocation under byte budget. Coordinate with quantization policy, Phase 4/4.5, upstream delta-KL and PTQ/TQ; high precision for sensitive weights and lower where objectively tolerated.
+- [ ] KW-04d: integrate model selection/verification and quality-aware quantization profiles with planner and MatMoE research; persist artifact provenance, compare original full-precision reference, test deterministic regeneration and malformed/missing metadata. No lossy upgrades by default until accepted.
+
+### 16.6 SealKV — low-memory context and attention (P1; KW-05)
+
+Source: [SealKV, arXiv:2612.02036](https://arxiv.org/abs/2612.02036), 2026-12-01. Sealed blocks quantized when complete, per-channel offset correction and short online trellis-coded quantization; fused decode/attention reconstructs values in registers. Reported 6.6x KV memory reduction at 2-bit, Qwen3-14B loss as little as 0.37 points, vLLM peak decode throughput relative to BF16 at 64K context 2.81x (4-bit), 3.44x (2-bit); accelerator results, not CPU validation. Illustrative calculation: if original KV alone is 4 GiB, at 6.6x it would occupy ~0.61 GiB, freeing ~3.39 GiB before other allocations. Do not imply this is total model RAM or universal ratio.
+
+- [ ] KW-05a: evaluate existing KV8/KVQ/KvQAttentionWorkspace, native supported K/V formats, memory estimates and active graph integration; benchmark actual allocated/used KV separately from weights, recurrent state, scratch and cache.
+- [ ] KW-05b: implement CPU-friendly sealed blocks, per-channel offsets, short trellis codec, higher-precision live tail, loss/size-aware policy (2/3/4/8-bit with uncompressed baseline), bounded encode overhead; account scale/offset/index overhead. AVX2 fused decode/attention and vector/scalar reference, no full-cache dequant-copy on every step.
+- [ ] KW-05c: test block boundaries, partial/tail blocks, position/orientation, reset, prefix reuse, long-context retrieval, hybrid/sparse attention, cancellation and snapshot compatibility. Profile at realistic 512/2K/4K and longer contexts only when memory permits; include 64K where supported, never compare a changed allocation with genuinely deep context.
+- [ ] KW-05d: measure memory saved vs encoding/decode cost and quality separately, then reallocate released RAM to hot experts and quantify effect on missed bytes and end-to-end latency. Evaluate sparse KV offload separately; avoid active storage paging regressions. Disabled until quality and performance gates pass.
+
+### 16.7 GGUFlash — lossless speculation and recurrent state (P1; KW-06)
+
+Source: [GGUFlash, arXiv:2612.48743](https://arxiv.org/abs/2612.48743), 2026-12-30. CUDA engine uses load-time INT8 repacking, row-invariant reduction, position-keyed sampling and tape-and-fold recurrent rollback for dense/Gated DeltaNet/MoE. On NVIDIA H100 reports 2.96–6.21x vs plain llama.cpp, 1.29–1.88x vs native DFlash(2), 2.0–3.8x long prefill vs llama.cpp and token-identical outputs in tested cases. Not an Intel estimate; CUDA tensor-core kernels are not transplantable to AVX2.
+
+- [ ] KW-06a: audit `cpp/llama_shim/kiln_llama_shim.cpp` greedy verifier and draft handling, including first-token verification, batched rows, rejected tail via sequence removal, errors and n_past. Reject or disable speculative hybrid paths until full recurrent state rollback is correct: ordinary KV removal may not restore GDN/SSM/PLE history.
+- [ ] KW-06b: adopt portable per-position verification, reduction-order/numerical stability and sampling-state identity (position-keyed sampling/RNG semantics as appropriate); tape-and-fold or snapshot/replay rollback with exact state restoration. Test all acceptance/rejection lengths, entropy/ties, greedy and supported seeded sampler behavior, cancellation/failure/overflow, fresh-vs-restored state.
+- [ ] KW-06c: benchmark n-gram, compatible MTP and other draft approaches; batch verification reuses target weights but may expand expert unions and disk traffic. Adapt block length based on acceptance and physical bytes, net tokens/s, TTFT and RAM; disable if no gain. No extra draft model without accounted budget.
+- [ ] KW-06d: demonstrate token-identical outputs on matched reference conditions and recurrent state/logit correctness over diverse dense/hybrid/MoE tasks; ensure no stale logits or rejected state. Numerical equivalence and exact tokens must be measured, not inferred.
+
+### 16.8 SLMCoach — contextual output-head caching (P1; KW-07)
+
+Source: [SLMCoach, arXiv:2612.49216](https://arxiv.org/abs/2612.49216), 2026-12-30. Cross-turn context locality of vocabulary-dependent head rows, cache retains likely reused rows and loads incrementally. Authors report 99.2% reduction in output-head footprint, 51.5% peak GPU memory reduction and 7.5x less head movement vs independent query loading at matched response fidelity on a multi-turn SLM benchmark. Not reduction of total model weights or guaranteed exact greedy/sampling parity. Particularly relevant to AIR and Zalmoxis as optional separate future adoption; no edits to those repos in this batch.
+
+- [ ] KW-07a: profile output projection phase, bytes, cold/steady RAM and tied embeddings on candidate small/large models. Compare whole-head mmap, normal quantized matvec and row caching; QW4 whole-head pin was unhelpful, caching must prove its own net benefit.
+- [ ] KW-07b: design budgeted row cache across conversation turns, temporal/reuse-aware admissions and eviction, vocabulary candidates by context/task (e.g. recurring identifiers, keywords and syntax in code), incremental loads with opaque model/tokenizer/session identity; avoid cross-user leakage or stale state.
+- [ ] KW-07c: exact baseline full-head inference; evaluate conservative vocabulary prediction and full-head fallback. Restricting logits is generally approximate; cannot claim equivalence simply because cached rows are scored correctly. Require proven exact candidate exclusion if claiming lossless; otherwise clearly opt-in and gated for response fidelity, rare tokens, multilingual/Unicode, code, sampling distribution and out-of-domain prompts.
+- [ ] KW-07d: measure physical head bytes, peak memory, cached-row precision/recall, fallback rate and cost, latency/throughput, quality, varied multi-turn vs single-turn and full-head baseline. Verify cancellation, model swap, tied-embedding ownership and bounded residency. Adopt only if net positive and quality constraints met.
+
+### 16.9 Shared integration: state, architecture, and physical bottleneck (KW-08–KW-10)
+
+- [ ] KW-08 (P1, Phase 3.5/5): persistent full-state snapshots across process restarts and turns; exact-prefix identity, divergent-tail fallback/replay, model/tokenizer/adapter/quantization/context/backend/format identity, sequence position, KV/recurrent/PLE/draft/RNG state; secure bounded local storage, checksums/hash, versioned schema, atomic writes, private permissions, eviction, cancellation, negative tests (truncation, corruption, stale/changed model, wrong session, partial restore and cross-user leak). Existing native state get/set and prefix APIs are foundations, not end-to-end persistence. Align OS-07; test restored/fresh equivalence and TTFT.
+- [ ] KW-09 (P0, Phase 5A–D): optimize physical byte traffic and native graph integration, track logical/slab/source/physical-bytes separately; exact router and bounded caches, deduplicate prefetch, combine predicted and demand reads with cancellation/hit/waste metrics, avoid duplicated cache/page-cache residency and stale reads. Compare policies on held-out traces and actual graph, not simulation alone.
+- [ ] KW-10 (P0 final integration, Phase 7/8 only as permitted): adaptive host planner coordinates CPU capabilities, observed effective NVMe and RAM bandwidth, memory topology, cgroup/OS/thermal headroom, fixed weights, context, scratch, cache, draft and output-head budgets. Select supported kernels/memory placements at operation/layer granularity and expose decisions, constraints, fallback and reproducible profiles to CLI/API/UI. Keep optional accelerators separate but preserve common contract; one binary per platform, one source model, one local API.
+
+Proposed data flow (design, not current implementation):
+
+```text
+GGUF repository (standard, BaseQuant or calibrated compatible weights)
+    -> adaptive hardware/resource planner (CPU/RAM/NVMe/thermal limits)
+    -> unified inference runtime (exact router, precision allocator,
+       predictive prefetch, expert-major prefill, target-verified speculation)
+    <-> CPU optimized AVX2/fused kernels
+    <-> RAM bounded hot expert/KV/head/state caches
+    <-> NVMe cold weights and secure versioned snapshots
+    -> adaptive output head with full-head baseline/fallback
+    -> verified output through current CLI/UI/API
+```
+
+Hypothetical storage-only requirement at 3 tok/s with 600 MiB of logical selected-expert bytes per token (not a KILN measurement; assumes byte-weighted hit ratio, no read amplification, all misses from storage, ignores other weights/compute/latency): 0% hit = 1800 MiB/s; 50% = 900; 75% = 450; 85% = 270; 95% = 90. Formula: `physical_miss_bandwidth ~= expert_bytes_per_token * (1 - byte_hit_fraction) * tokens_per_second`. Measure actual device latency, alignment/readahead/amplification, cache residency and overlap; request counts are not byte hits. This explains why reducing expert bytes and improving locality matter more on storage-bound hardware than kernel speed alone.
+
+### 16.10 Execution batches and gates (all OPEN)
+
+| Batch | Scope | Priority | Exit evidence |
+|---|---|---|---|
+| 1 | KW-02 upstream llama.cpp audit and selective integration | P0 | Source/ABI comparison, pinned fork, regressions, matched baseline |
+| 2 | KW-01 QW4 CPU execution and profiling | P0 | Scalar/AVX2 parity, per-phase timers, real cold/warm A/B |
+| 3 | KW-01 + KW-09 expert streaming, cache, batched prefill | P0 | Existing 5A storage feasibility, 5B cache/trace, 5C I/O overlap, 5D real graph throughput/quality |
+| 4 | KW-04 BaseQuant compatibility and tensor calibration | P0 | Quantization policy, matched-size reference quality and native compatibility |
+| 5 | KW-03 MatMoE adaptive expert precision | P0 | Prepared weights, dynamic precision, exact routing, quality and latency/RAM gates |
+| 6 | KW-05 SealKV-inspired context compression | P1 | Graph-integrated codec, memory and context/quality/throughput evidence |
+| 7 | KW-06 GGUFlash-style speculative verification | P1 | Recurrent rollback and token identity, net full-model throughput |
+| 8 | KW-07 SLMCoach-inspired output-head caching | P1 | Held-out multi-turn fidelity, full-head baseline and fallback, measured net benefit |
+| 9 | KW-08 persistent state snapshots | P1 | Durable state integrity, isolation and fresh/restore parity |
+| 10 | KW-10 integrated hardware optimizer and qualification | P0 | Individually verified changes, combination A/B, clean deployment and existing phase acceptance gates |
+
+Batch numbers are work packages within the authoritative phases, not permission to bypass prior phase requirements. Dependencies: baseline/profile before optimization; native and representation correctness before adaptive policies; KW-04 calibration informs KW-03 precision; KW-05 and KW-08 coordinate state formats; KW-06 depends on verified recurrent rollback; KW-07 uses full-head reference/fallback; KW-10 integrates only demonstrated gains. Do not multiply published speedups or treat them as additive. Re-profile after each isolated change and after each combination; preserve rejected results and rollback.
+
+Acceptance protocol for every relevant candidate:
+- Pin repository/fork commits, exact model/tokenizer hashes and licenses, source/derived formats, build/compiler/flags, detected CPU ISA, context/depth/prompt/sampler/seed, cache state, run count and order, hardware/VM allocation/kernel/cgroups, real storage, CPU frequencies/thermal conditions. Use existing measure and sweep tooling, extend if needed rather than bypass.
+- Record cold start, TTFT, prefill rate, cache settling, sustained decode at representative fixed depths and diverse tasks, repeat at least five paired warmed trials where feasible and retain cold evidence separately. Include 512-token and long code/reasoning prompts as appropriate, context/truncation behavior, varied task holdout, median/spread and tail latencies.
+- Report actual RSS, cgroup memory, available RAM, OS page cache, allocated/used KV, expert/prefetch byte hit/miss/waste, output-head/draft/scratch allocation, actual physical storage reads and per-token read amplification, page faults and swap via multiple counters, CPU/IO overlap and heat. A logical cache counter is not the storage measure.
+- Exact paths require pinned-output/logits/state parity appropriate to their numeric contract; lossy PTQ/KV/precision/shortlist paths require separate reference NLL/perplexity/KL, WikiText-2 and representative coding/reasoning/factual/long-context quality. Do not claim better intelligence from KL or pass from a microbenchmark. Negative tests, rollback/disable, unsupported detection and private local defaults.
+- Active 2-vCPU 7.8 GiB VM remains qualification host; Qwen3-30B-A3B pilot >=3 tok/s, >=85% expert-cache hit and <7 GiB process RSS with separately reported physical traffic, swap and quality. Preserve Phase 3.5 >=96% matched dense parity, Phase 6 existing conditional gate, release/clean install and all 100x Engineer evidence rules. Do not label an optimized short VM smoke as Phase 5 passed.
+- Deferred Dell 7490: 16 GiB DDR4, i7-8650U (AVX2/FMA/F16C, no AVX-512/VNNI), local NVMe, CPU-only, pilot >=3 tok/s, >=85% cache hits, <15 GB historical peak RAM threshold (report exact bytes and units). Long-term mission: 70B-class MoE (~4B active/token) >=4 tok/s and existing WikiText-2 within-1% FP16 reference criterion. No published external speed or the active VM can qualify the Dell. Retain all original thresholds and report infeasibility if evidence fails.
+
+### 2027-01-02 — Seven breakthrough assessment added in full
+
+- User explicitly requested every item from the January 2 assessment be added to the roadmap. Added Section 16 with all seven publications/repositories, source links, measured claims and caveats, relevance priorities, KILN implementation boundaries and dated baseline, positive and negative QW4 experiments, complete KW-01–KW-10 work packages and dependencies, architecture proposal, illustrative byte budget, cold/warm qualification and cross-phase acceptance.
+- Read current repository documentation, benchmark report, native shim, latest kernel files and PR metadata via GitHub. Root AGENTS.md was not present through the connector; followed master roadmap engineering rules. Local clone in preceding assessment failed certificate validation; no external benchmark reproduction or runtime tests performed.
+- Updated README and low-memory research index to reference this authoritative section. Documentation-only; no runtime changes, no new benchmark results, no phase closures, no change to VM-first acceptance or deferred Dell goals.
