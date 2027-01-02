@@ -52,6 +52,7 @@ pub struct LlamaParamsRaw {
     pub n_ubatch: c_int,
     pub n_threads: c_int,
     pub lazy_moe_experts: c_int,
+    pub append_only_kv: c_int,
 }
 
 pub type LlamaExpertPrefetchCb = unsafe extern "C" fn(user_data: *mut c_void, layer: i32, expert_id: i32);
@@ -259,6 +260,18 @@ impl LlamaContext {
         params: Option<(i32, i32, i32, i32)>,
         lazy_moe_experts: bool,
     ) -> Result<Self, LlamaError> {
+        Self::load_with_execution_options(path, params, lazy_moe_experts, false)
+    }
+
+    /// The append-only path disables flash attention, whose results can
+    /// depend on prompt chunk boundaries on the CPU. Other modes keep the
+    /// previous native default. This is not a universal exactness guarantee.
+    pub fn load_with_execution_options(
+        path: &Path,
+        params: Option<(i32, i32, i32, i32)>,
+        lazy_moe_experts: bool,
+        append_only_kv: bool,
+    ) -> Result<Self, LlamaError> {
         if let Some((ctx, batch, ubatch, threads)) = params {
             if ctx <= 0 || batch <= 0 || ubatch <= 0 || threads <= 0 || ubatch > batch {
                 return Err(LlamaError::Load("invalid native context/batch/microbatch/thread parameters".into()));
@@ -266,12 +279,13 @@ impl LlamaContext {
         }
         let cpath = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|e| LlamaError::Load(e.to_string()))?;
-        let raw = params.map(|(n_ctx, n_batch, n_ubatch, n_threads)| LlamaParamsRaw {
+        let raw = params.or_else(|| (append_only_kv || lazy_moe_experts).then_some((512, 512, 512, 0))).map(|(n_ctx, n_batch, n_ubatch, n_threads)| LlamaParamsRaw {
             n_ctx: n_ctx as c_int,
             n_batch: n_batch as c_int,
             n_ubatch: n_ubatch as c_int,
             n_threads: n_threads as c_int,
             lazy_moe_experts: if lazy_moe_experts { 1 } else { 0 },
+            append_only_kv: i32::from(append_only_kv),
         });
         let raw_ptr = raw.as_ref().map(|r| r as *const LlamaParamsRaw).unwrap_or(std::ptr::null());
         let handle = unsafe { kiln_llama_load(cpath.as_ptr(), raw_ptr) };
@@ -880,9 +894,9 @@ mod tests {
             .expect("set KILN_TEST_MODEL_PATH to a pinned GGUF file");
         let path = std::path::Path::new(&model_path);
         let options = Some((2048, 256, 128, 4));
-        let mut incremental = LlamaContext::load_with_ubatch(path, options)
+        let mut incremental = LlamaContext::load_with_execution_options(path, options, false, true)
             .expect("load incremental context");
-        let mut full = LlamaContext::load_with_ubatch(path, options)
+        let mut full = LlamaContext::load_with_execution_options(path, options, false, true)
             .expect("load full-prefix context");
 
         // A nontrivial first-turn prefix makes the actual amount of prefill

@@ -285,6 +285,29 @@ impl Drop for TemporaryAudit {
     fn drop(&mut self) { let _ = std::fs::remove_file(&self.path); }
 }
 
+const MIB: u64 = 1024 * 1024;
+const MAX_CACHE_MIB: u32 = 512;
+
+/// Conservative session admission heuristic, not a proof of peak RSS.
+/// Fixed file bytes include shared tensors, headers and padding. Reserve
+/// headroom for context, scratch, runtime, OS and transient native slabs;
+/// retain half the remaining memory for the OS page cache.
+fn fit_cache_mib(available_mib: Option<u64>, file_bytes: u64, expert_bytes: u64) -> Result<u32, String> {
+    let fixed = file_bytes.checked_sub(expert_bytes)
+        .ok_or("verified expert bytes exceed total source size")?;
+    let Some(available) = available_mib else { return Ok(0); };
+    let fixed_mib = fixed.div_ceil(MIB);
+    let reserve = (available / 4).max(1024).saturating_add(256);
+    let remaining = available.saturating_sub(fixed_mib).saturating_sub(reserve);
+    Ok((remaining / 2).min(expert_bytes.div_ceil(MIB)).min(MAX_CACHE_MIB as u64) as u32)
+}
+
+fn sum_byte_lengths(values: impl Iterator<Item = u64>) -> Result<u64, String> {
+    values.into_iter().try_fold(0u64, |sum, len| {
+        sum.checked_add(len).ok_or("source byte accounting overflow".into())
+    })
+}
+
 /// User-visible experimental launcher: the same single KILN executable is
 /// re-executed with a session-scoped source-GGUF expert index. No external
 /// program, model copy, permanent manifest or daemon is required.
@@ -293,14 +316,15 @@ pub fn run(
     max_tokens: usize,
     keep_context: bool,
     lazy_moe_experts: bool,
-    cache_mib: u32,
+    cache_mib: Option<u32>,
+    cache_fit: bool,
     parallel_reads: bool,
     stdio_json: bool,
 ) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         return Err("native on-demand CPU expert streaming currently requires Linux".into());
     }
-    if max_tokens == 0 || cache_mib > 512 {
+    if max_tokens == 0 || cache_mib.is_some_and(|n| n > MAX_CACHE_MIB) || (cache_fit && cache_mib.is_some()) {
         return Err("max-tokens must be positive and cache-mib must be 0..=512".into());
     }
     let found = if model == "auto" {
@@ -316,7 +340,7 @@ pub fn run(
         return Err("source GGUF must be a regular file".into());
     }
     let split_inventory = kiln_models::split_gguf::inspect_split_gguf(&path)?;
-    let (bytes,expected_names,source_snapshots) = if let Some(ref index) = split_inventory {
+    let (bytes,expected_names,source_snapshots,expert_bytes) = if let Some(ref index) = split_inventory {
         let selected_identity = index.shards.iter()
             .find(|part| part.path == path)
             .map(|part| &part.source_identity)
@@ -328,7 +352,7 @@ pub fn run(
             .map(|part| (part.path.clone(), part.source_identity.clone()))
             .collect::<Vec<_>>();
         let (index_bytes,names) = split_external_index_contents(index)?;
-        (index_bytes,names,snapshots)
+        (index_bytes,names,snapshots,sum_byte_lengths(index.fused_expert_slabs.iter().map(|slab| slab.byte_length))?)
     } else {
         let model_data = GgufFile::open(&path).map_err(|e| e.to_string())?;
         let choices = discover_complete_fused_moe_selections(&model_data)
@@ -340,7 +364,18 @@ pub fn run(
         ).map_err(|e|e.to_string())?;
         let bytes = external_index_contents(&source_map.components)?;
         let names = choices.iter().map(|choice|choice.tensor_name.clone()).collect();
-        (bytes,names,vec![(path.clone(),SplitSourceIdentity::from_metadata(&source_before))])
+        (bytes,names,vec![(path.clone(),SplitSourceIdentity::from_metadata(&source_before))],sum_byte_lengths(source_map.components.iter().map(|slab| slab.byte_length))?)
+    };
+    verify_split_source_snapshots(&source_snapshots, "before cache admission")?;
+    let cache_mib = if cache_fit {
+        let total = sum_byte_lengths(source_snapshots.iter().map(|(_, source)| source.file_size_bytes))?;
+        let available = kiln_runtime::profile::read_available_ram_mb();
+        let fitted = fit_cache_mib(available, total, expert_bytes)?;
+        eprintln!("KILN cache fit: available MiB {:?}; fixed source bytes {}; expert bytes {}; selected cache MiB {}; heuristic only",
+            available, total - expert_bytes, expert_bytes, fitted);
+        fitted
+    } else {
+        cache_mib.unwrap_or(64)
     };
     let temp = TemporaryStreamIndex::create(&bytes)?;
     let audit = TemporaryAudit::create()?;
@@ -400,6 +435,17 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_cache_respects_headroom_and_verified_file_sizes() {
+        assert_eq!(fit_cache_mib(None, 500*MIB, 400*MIB).unwrap(), 0);
+        assert_eq!(fit_cache_mib(Some(1024), 500*MIB, 400*MIB).unwrap(), 0);
+        assert_eq!(fit_cache_mib(Some(1500), 500*MIB, 400*MIB).unwrap(), 60);
+        assert_eq!(fit_cache_mib(Some(8192), 18000*MIB, 16000*MIB).unwrap(), 512);
+        assert_eq!(fit_cache_mib(Some(8192), 10*MIB, MIB+1).unwrap(), 2);
+        assert!(fit_cache_mib(Some(8192), 100, 101).is_err());
+        assert!(sum_byte_lengths([u64::MAX, 1].into_iter()).is_err());
+    }
 
     #[test]
     fn split_source_snapshot_rejects_changed_file_metadata() {

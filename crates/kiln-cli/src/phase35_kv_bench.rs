@@ -84,7 +84,7 @@ pub fn run(
         return Err("threads and batch must be positive; ubatch must be within 1..=batch".into());
     }
     let mut dispatcher = RuntimeDispatcher::new();
-    dispatcher.register(Box::new(LlamaCppBackend::new()));
+    dispatcher.register(Box::new(LlamaCppBackend::for_append_only_kv()));
     dispatcher.dispatch(RuntimeOp::Load {
         path: PathBuf::from(&model),
         n_ctx: profile.n_ctx,
@@ -140,6 +140,7 @@ pub fn run(
     let report = serde_json::json!({
         "phase": "3.5",
         "measurement": "second_turn_prefill_reuse_vs_full_reprefill",
+        "flash_attention": false,
         "model": model,
         "context_tokens": full_len,
         "reused_prefix_tokens": first.len() + reply.len(),

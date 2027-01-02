@@ -22,6 +22,8 @@ struct kiln_llama_params {
     int32_t n_threads;
     /* Opt into on-demand mmap reads for supported routed-expert tensors. */
     int32_t lazy_moe_experts;
+    /* Disable flash attention for append-only KV parity experiments. */
+    int32_t append_only_kv;
 };
 
 /* Returns NULL on failure. */

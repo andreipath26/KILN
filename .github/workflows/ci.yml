@@ -105,6 +105,22 @@ jobs:
             -DLLAMA_BUILD_APP=OFF
           cmake --build vendor/llama.cpp/build --config Release --parallel 2
 
+      - name: Verify native Q2_0 dot product and greedy candidate mapping
+        run: |
+          V=vendor/llama.cpp
+          B="$V/build"
+          cc -std=c11 -O2 -I"$V/ggml/include" -I"$V/ggml/src" -I"$V/ggml/src/ggml-cpu" \
+            -c scripts/test_native_q2_dot.c -o "$RUNNER_TEMP/q2-dot.o"
+          c++ "$RUNNER_TEMP/q2-dot.o" -Wl,--start-group \
+            "$B/ggml/src/libggml-cpu.a" "$B/ggml/src/libggml-base.a" "$B/ggml/src/libggml.a" \
+            -Wl,--end-group -fopenmp -ldl -lpthread -lm -o "$RUNNER_TEMP/q2-dot"
+          "$RUNNER_TEMP/q2-dot"
+          c++ -std=c++17 -O2 -I"$V/include" -I"$V/ggml/include" \
+            scripts/test_native_greedy_candidates.cpp -Wl,--start-group "$B/src/libllama.a" \
+            "$B/ggml/src/libggml-cpu.a" "$B/ggml/src/libggml-base.a" "$B/ggml/src/libggml.a" \
+            -Wl,--end-group -fopenmp -ldl -lpthread -lm -o "$RUNNER_TEMP/greedy-candidates"
+          "$RUNNER_TEMP/greedy-candidates"
+
       - name: Check formatting (advisory until baseline formatting debt is resolved)
         continue-on-error: true
         run: cargo fmt --all -- --check
@@ -114,6 +130,9 @@ jobs:
 
       - name: Build the API executable for browser testing
         run: cargo build --locked -p kiln-cli
+
+      - name: Exercise actual confidence and CLAD diffusion graphs
+        run: python3 scripts/test_native_diffusion_graph.py target/debug/kiln
 
       - name: Set up Node.js for local UI release checks
         uses: actions/setup-node@v4
@@ -430,6 +449,28 @@ jobs:
           PY
           if find "$RUNNER_TEMP/moe-stream-lfu-temp" -mindepth 1 -print -quit | grep -q .; then
             echo "LFU MoE stream left private session index or audit files behind" >&2
+            exit 1
+          fi
+          mkdir -m 0700 "$RUNNER_TEMP/moe-stream-fit-temp"
+          printf 'Hello from the KILN smoke test.\n/exit\n' | \
+            TMPDIR="$RUNNER_TEMP/moe-stream-fit-temp" \
+            timeout 120 target/debug/kiln stream "$MODEL" --max-tokens 6 \
+              --cache-fit --parallel-reads > "$RUNNER_TEMP/moe-cli-stream-fit.txt" \
+              2> "$RUNNER_TEMP/moe-cli-stream-fit-evidence.txt"
+          python3 - "$RUNNER_TEMP/moe-cli-stream.txt" "$RUNNER_TEMP/moe-cli-stream-fit.txt" \
+            "$RUNNER_TEMP/moe-cli-stream-fit-evidence.txt" <<'PY'
+          import pathlib,re,sys
+          baseline,fitted,audit=(pathlib.Path(p).read_text() for p in sys.argv[1:])
+          def reply(text):
+              return text.split("kiln> ",1)[1].split("\nyou>",1)[0]
+          assert reply(baseline).strip() and reply(baseline)==reply(fitted)
+          assert "KILN external expert graph verified" in audit
+          matched=re.search(r"selected cache MiB (\d+)",audit)
+          assert matched and 0<=int(matched[1])<=512
+          PY
+          test -z "$(find "$RUNNER_TEMP/moe-stream-fit-temp" -mindepth 1 -print -quit)"
+          if target/debug/kiln stream "$MODEL" --cache-fit --cache-mib 64; then
+            echo "Conflicting cache selection was accepted" >&2
             exit 1
           fi
           KILN_MOE_ROUTER_TRACE="$RUNNER_TEMP/real-moe-router.tsv" \
@@ -769,6 +810,7 @@ jobs:
           target/debug/kiln bench "$KILN_TEST_MODEL_PATH" --tokens 8 --warmup 0 --runs 1 --threads 2 --batch 128 --ubatch 64 --json > "$RUNNER_TEMP/phase35-dense.json"
           target/debug/kiln bench-spec "$KILN_TEST_MODEL_PATH" --tokens 8 --warmup 0 --runs 1 --threads 2 --batch 128 --ubatch 64 --draft-max 4 --json > "$RUNNER_TEMP/phase35-spec.json"
           target/debug/kiln bench-kv "$KILN_TEST_MODEL_PATH" --runs 1 --threads 2 --batch 128 --ubatch 64 --json > "$RUNNER_TEMP/phase35-kv.json"
+          cargo test --locked -p kiln-runtime append_only_kv_matches_full_prefix_logits -- --ignored
           python3 - "$RUNNER_TEMP" <<'PY'
           import json
           import pathlib
@@ -803,8 +845,27 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON \
             -DLLAMA_BUILD_COMMON=ON -DLLAMA_BUILD_SERVER=OFF
-          cmake --build vendor/llama.cpp/build --target llama-gguf-split --parallel 2
+          cmake --build vendor/llama.cpp/build --target llama-gguf-split llama-quantize --parallel 2
           test -x vendor/llama.cpp/build/bin/llama-gguf-split
+          V=vendor/llama.cpp
+          B="$V/build"
+          DENSE="$KILN_MODELS_DIR/QuantFactory--SmolLM2-135M-Instruct-GGUF/SmolLM2-135M-Instruct.Q4_K_M.gguf"
+          # Requantized fixture is only for same-file kernel parity, not model quality.
+          "$B/bin/llama-quantize" --allow-requantize "$DENSE" "$RUNNER_TEMP/kw02-q2.gguf" Q2_0 2
+          for variant in scalar selected; do
+            flags=()
+            if [[ "$variant" == scalar ]]; then
+              flags=(-DKILN_TEST_SCALAR -Wl,--wrap=ggml_vec_dot_q2_0_q8_0)
+            fi
+            c++ -std=c++17 -O2 -I"$V/include" -I"$V/ggml/include" \
+              scripts/test_native_q2_model.cpp "${flags[@]}" -Wl,--start-group "$B/src/libllama.a" \
+              "$B/ggml/src/libggml-cpu.a" "$B/ggml/src/libggml-base.a" "$B/ggml/src/libggml.a" \
+              -Wl,--end-group -fopenmp -ldl -lpthread -lm -o "$RUNNER_TEMP/q2-model-$variant"
+            timeout 120 "$RUNNER_TEMP/q2-model-$variant" "$RUNNER_TEMP/kw02-q2.gguf" \
+              > "$RUNNER_TEMP/q2-model-$variant.tokens"
+          done
+          cmp "$RUNNER_TEMP/q2-model-scalar.tokens" "$RUNNER_TEMP/q2-model-selected.tokens"
+          python3 scripts/test_native_gguf_split.py vendor/llama.cpp/build/bin/llama-gguf-split
           target/debug/kiln plan "$ORIGINAL" --json > "$RUNNER_TEMP/original-plan.json"
           MAX_TENSORS="$(python3 - "$RUNNER_TEMP/original-plan.json" <<'PY'
           import json,sys

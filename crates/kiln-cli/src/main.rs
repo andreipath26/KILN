@@ -425,9 +425,12 @@ enum Commands {
         /// Also enable experimental lazy GGUF mapped expert advice.
         #[arg(long)]
         lazy_moe_experts: bool,
-        /// Bounded local cached expert slabs in MiB (0..=512).
-        #[arg(long, default_value_t = 64)]
-        cache_mib: u32,
+        /// Bounded local cached expert slabs in MiB (0..=512; default 64).
+        #[arg(long, conflicts_with = "cache_fit")]
+        cache_mib: Option<u32>,
+        /// Experimentally fit the expert cache to current RAM headroom.
+        #[arg(long)]
+        cache_fit: bool,
         /// Split actual selected-expert reads over CPU worker threads.
         #[arg(long)]
         parallel_reads: bool,
@@ -1320,11 +1323,11 @@ async fn main() {
             }
         },
         Commands::Stream {
-            model, max_tokens, keep_context, lazy_moe_experts, cache_mib, parallel_reads, stdio_json
+            model, max_tokens, keep_context, lazy_moe_experts, cache_mib, cache_fit, parallel_reads, stdio_json
         } => {
             if let Err(error) = experimental_stream::run(
                 &model, max_tokens, keep_context, lazy_moe_experts,
-                cache_mib, parallel_reads, stdio_json,
+                cache_mib, cache_fit, parallel_reads, stdio_json,
             ) {
                 eprintln!("experimental MoE stream: {error}");
                 std::process::exit(2);
@@ -2251,7 +2254,7 @@ fn run_interactive(
     let profile = SystemProfile::load_or_probe();
     let effective_cache_mb = expert_cache_mb.unwrap_or_else(|| profile.default_expert_cache_mb());
     let mut dispatcher = RuntimeDispatcher::new();
-    let mut backend = LlamaCppBackend::new();
+    let mut backend = if keep_context { LlamaCppBackend::for_append_only_kv() } else { LlamaCppBackend::new() };
     if lazy_moe_experts {
         backend.set_expert_cache_capacity_bytes(effective_cache_mb * 1024 * 1024);
     }

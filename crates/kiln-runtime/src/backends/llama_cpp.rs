@@ -27,6 +27,7 @@ pub struct LlamaCppBackend {
     ctx: Option<LlamaContext>,
     bridge: Box<CoordinatorBridge>,
     lazy_moe_experts: bool,
+    append_only_kv: bool,
     expert_cache_capacity_bytes: Option<u64>,
 }
 
@@ -39,8 +40,14 @@ impl LlamaCppBackend {
                 epoch: 1,
             }),
             lazy_moe_experts: false,
+            append_only_kv: false,
             expert_cache_capacity_bytes: None,
         }
+    }
+
+    /// Select stable attention for explicitly requested append-only reuse.
+    pub fn for_append_only_kv() -> Self {
+        Self { append_only_kv: true, ..Self::new() }
     }
 
     pub fn with_coordinator(coordinator: AsyncGuardedExpertCoordinator) -> Self {
@@ -265,10 +272,11 @@ impl RuntimeBackend for LlamaCppBackend {
                     )));
                 }
                 self.lazy_moe_experts = *lazy_moe_experts;
-                let mut ctx = LlamaContext::load_with_ubatch_and_lazy_moe(
+                let mut ctx = LlamaContext::load_with_execution_options(
                     path,
                     Some((*n_ctx as i32, *n_batch as i32, *n_ubatch as i32, *n_threads as i32)),
                     *lazy_moe_experts,
+                    self.append_only_kv,
                 )?;
                 if *lazy_moe_experts {
                     let user_data = self.bridge.as_mut() as *mut CoordinatorBridge as *mut c_void;
