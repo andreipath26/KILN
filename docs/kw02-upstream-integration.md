@@ -36,7 +36,7 @@ Compile the pinned fork's `llama-gguf-split` using CPU Release configuration wit
 
 The next section records the subsequent CPU integration, matched measurements and remaining qualification.
 
-## Second selective integration — candidate `1eff811bd9b241b96cf4f489900cfa53aa3c9c0d`
+## Second selective integration — candidate `9f0778a91a93be3b44a565af83bbd6a8b22c75a6`
 
 All new native changes are narrow; no upstream ABI, session-format or whole-fork replacement. The parent PR preserves the newer main-branch research addition verbatim.
 
@@ -78,6 +78,11 @@ Hashes: dense `8030f04528538d47bda434f6f0bdf3952c40a58123e4d5e755332f23731a8684`
 
 ### Gate state
 
-The exact native candidate is pinned, and source/compatibility decisions and small-fixture matched baseline are recorded. Full packaging and remote CI on the integrated commit, real LLaDA diffusion, genuinely out-of-RAM cold/settling/warm graph runs, full-precision quality and actual target hardware evidence remain open. No unmeasured upstream performance path is implicitly enabled. Do not claim Batch 1 or Tier 0 closed merely from these tests.
+The exact native candidate is pinned, and source/compatibility decisions and small-fixture matched baseline are recorded. Full packaging and remote CI on the integrated commit, LLaDA-8B performance/quality (native synthetic diffusion graph now verified), genuinely out-of-RAM cold/settling/warm graph runs, full-precision quality and actual target hardware evidence remain open. No unmeasured upstream performance path is implicitly enabled. Do not claim Batch 1 or Tier 0 closed merely from these tests.
 
 Usage: `kiln stream /path/to/compatible-moe.gguf --cache-fit` (omit the flag for previous 64 MiB behavior; explicit `--cache-mib N` cannot be combined with fitting). `kiln run /path/to/model.gguf --keep-context` selects non-flash attention for append-only reuse. `kiln bench-kv MODEL --runs 5` uses that same attention setting for both sides of the comparison.
+
+### Follow-up native validation
+- CI 53321701400 exposed a compiler-specific FMA contraction in the generic reference. Candidate `9f0778a91a93be3b44a565af83bbd6a8b22c75a6` specifies separate FP32 multiply/add on both paths. Repeated all 896 tests; exact scalar/selected sequences also match the original local pre-port scalar IDs across all three prompts. The scalar rounding contract is now explicit across compilers, rather than claiming identity to every historical FMA-compiled binary.
+- On the same requantized Q2_0 GGUF, sequential 5-repetition matched runs from the original native baseline and corrected AVX2 candidate: prefill 15.31 ± 1.47 -> 77.14 ± 10.94 tok/s (5.04x), decode 14.15 ± 1.53 -> 50.72 ± 6.04 tok/s (3.58x). Synthetic llama-bench, shared host, not Dell or quality evidence. Final explicit scalar contract preserves the locally established FP32 result. Post-contract 896-pair dot test median 5.38x over scalar. Portable non-AVX2 release still uses the scalar fallback; this performance result is for the AVX2 build only.
+- `scripts/test_native_diffusion_graph.py` creates a deterministic four-layer F32 LLaDA GGUF without downloads/dependencies. Both actual native CLAD and confidence graphs generated eight requested positions, using the native tokenizer, template and mask. Random weights test graph execution only. LLaDA-8B factual quality and target timing are not qualified.

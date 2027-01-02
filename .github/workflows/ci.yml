@@ -131,6 +131,9 @@ jobs:
       - name: Build the API executable for browser testing
         run: cargo build --locked -p kiln-cli
 
+      - name: Exercise actual confidence and CLAD diffusion graphs
+        run: python3 scripts/test_native_diffusion_graph.py target/debug/kiln
+
       - name: Set up Node.js for local UI release checks
         uses: actions/setup-node@v4
         with:
