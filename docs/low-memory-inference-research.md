@@ -70,3 +70,7 @@ Source: [Intel Processor N100 specifications](https://www.intel.com/content/www/
 - Record cold/warm state, model and binary hashes, CPU feature flags, cgroup limits, storage device, cache policy, context, thread count, thermals and repeated-run spread.
 - Keep quality evaluation against a pinned reference separate from exact parity between runtime configurations.
 - KILN's currently active acceptance profile is the VM declared in the master roadmap. A result from CI or that VM does not qualify the Dell Latitude 7490; the Dell must be measured directly.
+
+## January 2027 frontier research update
+
+The complete user-approved January 2 assessment is recorded in [master roadmap Section 16](../KILN%20MASTER%20ROADMAP%20AND%20RULES%20SET.md#16-frontier-low-memory-inference-research-and-engineering-programme--2027-01-02). It covers QW4, llama.cpp v1.3.0, MatMoE, BaseQuant, SealKV, GGUFlash and SLMCoach, with KW-01–KW-10 implementation packages, priority/dependency ordering, external evidence, constraints, physical-byte budgets and unchanged acceptance gates. All new implementation/reproduction gates remain open; the roadmap is authoritative.
